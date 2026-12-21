@@ -125,6 +125,9 @@ public class MennicaRadioPlugin extends Plugin
     private final AtomicBoolean discordRequestInFlight = new AtomicBoolean(false);
     private volatile String lastTrackKey = null;
     private volatile boolean observedEmptyQueue = false;
+    private final AtomicBoolean snapshotInFlight = new AtomicBoolean(false);
+    private volatile boolean snapshotLegacy;
+    private volatile boolean snapshotFallbackReset;
     private final AtomicBoolean trackRequestInFlight = new AtomicBoolean(false);
     // Scheduler-thread owned; only actual current-track attempts advance the cadence.
     private long lastTrackRequestNanos = RadioTrackPolling.NEVER;
@@ -173,6 +176,8 @@ public class MennicaRadioPlugin extends Plugin
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
+        snapshotLegacy = false;
+        snapshotFallbackReset = false;
         notificationSocket.reset();
         notificationBatchSupported = false;
         combinedEventsInFlight.set(false);
@@ -309,18 +314,15 @@ public class MennicaRadioPlugin extends Plugin
         mouseManager.registerMouseListener(overlayMouseListener);
     }
 
-    /** Current-track and paired-browser status have independent adaptive cadences. */
+    /** Coordinated radio snapshot with independent demand and legacy fallback. */
     private void startRadioPolling()
     {
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollNotificationFeeds, 3L,
             1L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollCurrentTrackIfEnabled, 2L,
-            1L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollSkipStatusIfEnabled, 3L,
+        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRadioSnapshot, 2L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairedBrowserStatus, 2L, 1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRevocations, 1L, 5L, TimeUnit.SECONDS));
     }
 
@@ -1178,6 +1180,270 @@ public class MennicaRadioPlugin extends Plugin
     }
 
     /** Refresh paired listener state and publish a changed game nickname. */
+
+    // R7: keep the original demand and adaptive cadence; align active reads.
+    // Unknown or unavailable backends fall back for the session, without repeated probes.
+    private void pollRadioSnapshot()
+    {
+        if (snapshotInFlight.get()) return;
+        if (snapshotLegacy || !running || !config.connectToWebsite() || pairingToken == null || pairingToken.isEmpty())
+        {
+            if (snapshotFallbackReset)
+            {
+                snapshotFallbackReset = false;
+                lastTrackRequestNanos = RadioTrackPolling.NEVER;
+                browserStatusCadence.reset();
+                skipStatusCadence.reset();
+            }
+            pollPairedBrowserStatus();
+            pollCurrentTrackIfEnabled();
+            pollSkipStatusIfEnabled();
+            return;
+        }
+        // Never overlap legacy callbacks during a transition from unpaired mode.
+        if (browserStatusInFlight.get() || trackRequestInFlight.get() || skipStatusInFlight.get()) return;
+        final String token = pairingToken;
+        final String nick = radioPlayerNick;
+        final String video = currentVideoId;
+        final long started = currentTrackStartedAt;
+        final String key = video + ":" + started;
+        final long generation = skipVoteGeneration.get();
+        final long now = System.nanoTime();
+        final boolean trackWanted = currentTrackNeeded();
+        if (!trackWanted)
+        {
+            lastTrackRequestNanos = RadioTrackPolling.NEVER;
+            clearCurrentTrack(false);
+        }
+        final boolean skipWanted = skipStatusEligible();
+        if (!skipWanted) pollSkipStatusIfEnabled();
+        final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, trackWanted, !currentVideoId.isEmpty());
+        final boolean statusDue = browserStatusCadence.isDue(now, token, nick, fast);
+        final boolean trackDue = trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
+        final boolean skipDue = skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
+        if (!statusDue && !trackDue && !skipDue) return;
+        // A fast status, known-track and SKIP read share the same 5-second window.
+        final boolean status = statusDue || (fast && (trackDue || skipDue));
+        final boolean track = trackDue || (trackWanted && !observedEmptyQueue && (statusDue || skipDue));
+        final boolean skip = skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
+        String base = MennicaNetwork.serverBase(config.serverUrl());
+        if (!base.startsWith("https://") || base.length() > 200 || !token.equals(pairingToken)) return;
+        if (!snapshotInFlight.compareAndSet(false, true)) return;
+        JsonObject body = new JsonObject();
+        body.addProperty("token", token);
+        body.addProperty("status", status);
+        body.addProperty("track", track);
+        body.addProperty("skip", skip);
+        if (status && !nick.isEmpty() && (!nick.equals(lastReportedNick) || !token.equals(lastReportedToken)))
+            body.addProperty("nick", nick);
+        if (skip)
+        {
+            body.addProperty("videoId", video);
+            body.addProperty("startedAt", started);
+            skipStatusCadence.attempted(now, token, key);
+        }
+        if (status) browserStatusCadence.attempted(now, token, nick, fast);
+        if (track) lastTrackRequestNanos = now;
+        Request req = MennicaNetwork.request(this)
+            .url(base + "/api/radio/plugin/snapshot")
+            .header("Accept", "application/json")
+            .post(RequestBody.create(MediaType.parse("application/json"), gson.toJson(body))).build();
+        serviceHttp.newCall(req).enqueue(new Callback()
+        {
+            @Override
+            public void onFailure(Call call, IOException exception)
+            {
+                if (running && token.equals(pairingToken))
+                {
+                    if (status) pairedBrowserActive = false;
+                    snapshotFallbackReset = true;
+                    snapshotLegacy = true;
+                }
+                snapshotInFlight.set(false);
+            }
+            @Override
+            public void onResponse(Call call, Response response) throws IOException
+            {
+                try (Response closeable = response)
+                {
+                    if (!running || !config.connectToWebsite() || !token.equals(pairingToken)) return;
+                    if (!closeable.isSuccessful() || closeable.body() == null)
+                        throw new IllegalStateException("Snapshot unavailable");
+                    JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
+                    if (payload == null || !payload.has("version") || payload.get("version").getAsInt() != 1
+                        || (status && (!payload.has("status") || !payload.get("status").isJsonObject()))
+                        || (track && (!payload.has("track") || !payload.get("track").isJsonObject()))
+                        || (skip && (!payload.has("skip") || !payload.get("skip").isJsonObject())))
+                        throw new IllegalStateException("Invalid snapshot");
+                    if (status) applyBrowserStatus(payload.getAsJsonObject("status"), token, nick);
+                    if (!running || !config.connectToWebsite() || !token.equals(pairingToken)) return;
+                    if (track) applyCurrentTrack(payload.getAsJsonObject("track"));
+                    if (skip) applySkipStatus(payload.getAsJsonObject("skip"), token, key, generation);
+                }
+                catch (RuntimeException exception)
+                {
+                    if (running && token.equals(pairingToken))
+                    {
+                        if (status) pairedBrowserActive = false;
+                        snapshotFallbackReset = true;
+                        snapshotLegacy = true;
+                    }
+                    log.debug("MENNICA Radio snapshot unavailable, using legacy polling", exception);
+                }
+                finally
+                {
+                    snapshotInFlight.set(false);
+                }
+            }
+        });
+    }
+
+    private void applyBrowserStatus(JsonObject payload, String requestedToken, String requestedNick)
+    {
+        if (!running) return;
+        if (!config.connectToWebsite() || !requestedToken.equals(pairingToken)) return;
+        if (payload != null && payload.has("paired") && !payload.get("paired").getAsBoolean()) {
+            synchronized (MennicaRadioPlugin.this) {
+                if (requestedToken.equals(pairingToken)) { disconnectRadio(); configManager.setConfiguration("mennica-radio","connectToWebsite",false); }
+            }
+            return;
+        }
+        if (payload != null && payload.has("paired") && payload.get("paired").getAsBoolean()
+            && !requestedNick.isEmpty() && requestedToken.equals(pairingToken) && config.connectToWebsite())
+        {
+            lastReportedNick = requestedNick;
+            lastReportedToken = requestedToken;
+        }
+        pairedBrowserActive = config.enabled() && payload != null
+            && payload.has("paired") && payload.get("paired").getAsBoolean()
+            && payload.has("active") && payload.get("active").getAsBoolean();
+    }
+
+    private void applySkipStatus(JsonObject payload, String requestedToken, String requestedTrackKey, long voteGeneration)
+    {
+        if (!running || !config.enabled()) return;
+        if (payload == null || !skipStatusEligible() || !requestedToken.equals(pairingToken)
+            || !requestedTrackKey.equals(currentVideoId + ":" + currentTrackStartedAt)
+            || voteGeneration != skipVoteGeneration.get() || skipRequestInFlight.get()) return;
+        if (!payload.has("active") || !payload.get("active").getAsBoolean())
+        {
+            boolean hadSkipCount = currentSkipVotes != 0 || currentSkipListeners != 0;
+            currentSkipVotes = 0;
+            currentSkipListeners = 0;
+            currentTrackSkipVoted = false;
+            if (hadSkipCount) updateTrackAnnouncementClanChat();
+            return;
+        }
+        int votes = payload.has("votes") ? payload.get("votes").getAsInt() : 0;
+        int listeners = payload.has("listeners") ? payload.get("listeners").getAsInt() : 0;
+        boolean voted = payload.has("voted") && payload.get("voted").getAsBoolean();
+        boolean changed = votes != currentSkipVotes || listeners != currentSkipListeners;
+        currentSkipVotes = votes;
+        currentSkipListeners = listeners;
+        currentTrackSkipVoted = voted;
+        if (changed) updateTrackAnnouncementClanChat();
+    }
+
+    private void applyCurrentTrack(JsonObject payload)
+    {
+        if (!currentTrackNeeded()) return;
+        if (payload == null)
+        {
+            return;
+        }
+        if (!payload.has("videoId") || payload.get("videoId").isJsonNull()
+            || !payload.has("title") || payload.get("title").isJsonNull())
+        {
+            clearCurrentTrack(true);
+            return;
+        }
+
+        String videoId = payload.get("videoId").getAsString();
+        String title = toRuneLiteText(payload.get("title").getAsString());
+        String trackKey = videoId + ":" + (payload.has("startedAt") ? payload.get("startedAt").getAsString() : "");
+
+        if (videoId.isEmpty() || title.isEmpty())
+        {
+            clearCurrentTrack(true);
+            return;
+        }
+
+        currentTrackTitle = title;
+        currentVideoId = videoId;
+        currentTrackStartedAt = payload.has("startedAt") ? payload.get("startedAt").getAsLong() : 0L;
+        currentTrackDuration = payload.has("duration") && !payload.get("duration").isJsonNull()
+            ? payload.get("duration").getAsDouble() : 0D;
+        currentTrackPosition = payload.has("currentTime") && !payload.get("currentTime").isJsonNull()
+            ? payload.get("currentTime").getAsDouble() : 0D;
+        currentTrackPlaying = payload.has("playing") && payload.get("playing").getAsBoolean();
+        currentTrackProgressUpdatedAt = payload.has("progressUpdatedAt") && !payload.get("progressUpdatedAt").isJsonNull()
+            ? payload.get("progressUpdatedAt").getAsLong() : 0L;
+
+        if (!trackKey.equals(skipStatusTrackKey))
+        {
+            skipStatusTrackKey = trackKey;
+            currentSkipVotes = 0;
+            currentSkipListeners = 0;
+            currentTrackSkipVoted = false;
+        }
+
+        if (lastTrackKey == null)
+        {
+            // Announce the first song added after an observed empty queue.
+            boolean announceFirstAfterEmptyQueue = true;
+            observedEmptyQueue = false;
+            lastTrackKey = trackKey;
+            if (announceFirstAfterEmptyQueue)
+            {
+                trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
+                if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
+                {
+                    String chatMessage = "Aktualnie gramy: " + title;
+                    if (config.enabled() && config.skipCountEnabled()
+                        && (currentSkipListeners > 0 || currentSkipVotes > 0))
+                    {
+                        chatMessage += " [Skip " + currentSkipVotes + "/" + currentSkipListeners + "]";
+                    }
+                    final String announcement = chatMessage;
+                    clientThread.invoke(() -> {
+                        if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
+                            || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
+                        trackAnnouncementClanMessage = client.addChatMessage(
+                            ChatMessageType.CLAN_MESSAGE, "", announcement, "");
+                    });
+                }
+            }
+            return;
+        }
+
+        if (!trackKey.equals(lastTrackKey))
+        {
+            boolean firstTrackRead = lastTrackKey == null;
+            lastTrackKey = trackKey;
+            if (!firstTrackRead)
+            {
+                trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
+                trackAnnouncementClanMessage = null;
+                if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
+                {
+                    String chatMessage = "Aktualnie gramy: " + title;
+                    if (config.enabled() && config.skipCountEnabled()
+                        && (currentSkipListeners > 0 || currentSkipVotes > 0))
+                    {
+                        chatMessage += " [Skip " + currentSkipVotes + "/" + currentSkipListeners + "]";
+                    }
+                    final String announcement = chatMessage;
+                    clientThread.invoke(() -> {
+                        if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
+                            || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
+                        trackAnnouncementClanMessage = client.addChatMessage(
+                            ChatMessageType.CLAN_MESSAGE, "", announcement, "");
+                    });
+                }
+            }
+        }
+    }
+
     private void pollPairedBrowserStatus()
     {
         final String requestedToken = pairingToken;
@@ -1243,22 +1509,7 @@ public class MennicaRadioPlugin extends Plugin
                         return;
                     }
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (!config.connectToWebsite() || !requestedToken.equals(pairingToken)) return;
-                    if (payload != null && payload.has("paired") && !payload.get("paired").getAsBoolean()) {
-                        synchronized (MennicaRadioPlugin.this) {
-                            if (requestedToken.equals(pairingToken)) { disconnectRadio(); configManager.setConfiguration("mennica-radio","connectToWebsite",false); }
-                        }
-                        return;
-                    }
-                    if (payload != null && payload.has("paired") && payload.get("paired").getAsBoolean()
-                        && !requestedNick.isEmpty() && requestedToken.equals(pairingToken) && config.connectToWebsite())
-                    {
-                        lastReportedNick = requestedNick;
-                        lastReportedToken = requestedToken;
-                    }
-                    pairedBrowserActive = config.enabled() && payload != null
-                        && payload.has("paired") && payload.get("paired").getAsBoolean()
-                        && payload.has("active") && payload.get("active").getAsBoolean();
+                    applyBrowserStatus(payload, requestedToken, requestedNick);
                 }
                 catch (RuntimeException exception)
                 {
@@ -2143,26 +2394,7 @@ public class MennicaRadioPlugin extends Plugin
                     if (!running || !config.enabled()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null) return;
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null || !skipStatusEligible() || !requestedToken.equals(pairingToken)
-                        || !requestedTrackKey.equals(currentVideoId + ":" + currentTrackStartedAt)
-                        || voteGeneration != skipVoteGeneration.get() || skipRequestInFlight.get()) return;
-                    if (!payload.has("active") || !payload.get("active").getAsBoolean())
-                    {
-                        boolean hadSkipCount = currentSkipVotes != 0 || currentSkipListeners != 0;
-                        currentSkipVotes = 0;
-                        currentSkipListeners = 0;
-                        currentTrackSkipVoted = false;
-                        if (hadSkipCount) updateTrackAnnouncementClanChat();
-                        return;
-                    }
-                    int votes = payload.has("votes") ? payload.get("votes").getAsInt() : 0;
-                    int listeners = payload.has("listeners") ? payload.get("listeners").getAsInt() : 0;
-                    boolean voted = payload.has("voted") && payload.get("voted").getAsBoolean();
-                    boolean changed = votes != currentSkipVotes || listeners != currentSkipListeners;
-                    currentSkipVotes = votes;
-                    currentSkipListeners = listeners;
-                    currentTrackSkipVoted = voted;
-                    if (changed) updateTrackAnnouncementClanChat();
+                    applySkipStatus(payload, requestedToken, requestedTrackKey, voteGeneration);
                 }
                 catch (RuntimeException exception)
                 {
@@ -2280,101 +2512,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null)
-                    {
-                        return;
-                    }
-                    if (!payload.has("videoId") || payload.get("videoId").isJsonNull()
-                        || !payload.has("title") || payload.get("title").isJsonNull())
-                    {
-                        clearCurrentTrack(true);
-                        return;
-                    }
-
-                    String videoId = payload.get("videoId").getAsString();
-                    String title = toRuneLiteText(payload.get("title").getAsString());
-                    String trackKey = videoId + ":" + (payload.has("startedAt") ? payload.get("startedAt").getAsString() : "");
-
-                    if (videoId.isEmpty() || title.isEmpty())
-                    {
-                        clearCurrentTrack(true);
-                        return;
-                    }
-
-                    currentTrackTitle = title;
-                    currentVideoId = videoId;
-                    currentTrackStartedAt = payload.has("startedAt") ? payload.get("startedAt").getAsLong() : 0L;
-                    currentTrackDuration = payload.has("duration") && !payload.get("duration").isJsonNull()
-                        ? payload.get("duration").getAsDouble() : 0D;
-                    currentTrackPosition = payload.has("currentTime") && !payload.get("currentTime").isJsonNull()
-                        ? payload.get("currentTime").getAsDouble() : 0D;
-                    currentTrackPlaying = payload.has("playing") && payload.get("playing").getAsBoolean();
-                    currentTrackProgressUpdatedAt = payload.has("progressUpdatedAt") && !payload.get("progressUpdatedAt").isJsonNull()
-                        ? payload.get("progressUpdatedAt").getAsLong() : 0L;
-
-                    if (!trackKey.equals(skipStatusTrackKey))
-                    {
-                        skipStatusTrackKey = trackKey;
-                        currentSkipVotes = 0;
-                        currentSkipListeners = 0;
-                        currentTrackSkipVoted = false;
-                    }
-
-                    if (lastTrackKey == null)
-                    {
-                        // Announce the first song added after an observed empty queue.
-                        boolean announceFirstAfterEmptyQueue = true;
-                        observedEmptyQueue = false;
-                        lastTrackKey = trackKey;
-                        if (announceFirstAfterEmptyQueue)
-                        {
-                            trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
-                            if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
-                            {
-                                String chatMessage = "Aktualnie gramy: " + title;
-                                if (config.enabled() && config.skipCountEnabled()
-                                    && (currentSkipListeners > 0 || currentSkipVotes > 0))
-                                {
-                                    chatMessage += " [Skip " + currentSkipVotes + "/" + currentSkipListeners + "]";
-                                }
-                                final String announcement = chatMessage;
-                                clientThread.invoke(() -> {
-                                    if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
-                                        || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
-                                    trackAnnouncementClanMessage = client.addChatMessage(
-                                        ChatMessageType.CLAN_MESSAGE, "", announcement, "");
-                                });
-                            }
-                        }
-                        return;
-                    }
-
-                    if (!trackKey.equals(lastTrackKey))
-                    {
-                        boolean firstTrackRead = lastTrackKey == null;
-                        lastTrackKey = trackKey;
-                        if (!firstTrackRead)
-                        {
-                            trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
-                            trackAnnouncementClanMessage = null;
-                            if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
-                            {
-                                String chatMessage = "Aktualnie gramy: " + title;
-                                if (config.enabled() && config.skipCountEnabled()
-                                    && (currentSkipListeners > 0 || currentSkipVotes > 0))
-                                {
-                                    chatMessage += " [Skip " + currentSkipVotes + "/" + currentSkipListeners + "]";
-                                }
-                                final String announcement = chatMessage;
-                                clientThread.invoke(() -> {
-                                    if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
-                                        || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
-                                    trackAnnouncementClanMessage = client.addChatMessage(
-                                        ChatMessageType.CLAN_MESSAGE, "", announcement, "");
-                                });
-                            }
-                        }
-                    }
+                    applyCurrentTrack(payload);
                 }
                 catch (RuntimeException exception)
                 {
