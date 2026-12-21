@@ -1172,7 +1172,7 @@ public class MennicaRadioPlugin extends Plugin
             return;
         }
         final String requestedNick = radioPlayerNick;
-        final boolean fast = config.enabled() && !currentVideoId.isEmpty();
+        final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, currentTrackNeeded(), !currentVideoId.isEmpty());
         final long now = System.nanoTime();
         if (!browserStatusCadence.isDue(now, requestedToken, requestedNick, fast)
             || !browserStatusInFlight.compareAndSet(false, true))
@@ -1210,7 +1210,7 @@ public class MennicaRadioPlugin extends Plugin
             @Override
             public void onFailure(Call call, IOException exception)
             {
-                pairedBrowserActive = false;
+                if (requestedToken.equals(pairingToken)) pairedBrowserActive = false;
                 browserStatusInFlight.set(false);
                 log.debug("MENNICA Radio paired browser status request failed", exception);
             }
@@ -1220,7 +1220,7 @@ public class MennicaRadioPlugin extends Plugin
             {
                 try (Response closeable = response)
                 {
-                    if (!running) return;
+                    if (!running || !config.connectToWebsite() || !requestedToken.equals(pairingToken)) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         pairedBrowserActive = false;
@@ -1242,12 +1242,11 @@ public class MennicaRadioPlugin extends Plugin
                     }
                     pairedBrowserActive = config.enabled() && payload != null
                         && payload.has("paired") && payload.get("paired").getAsBoolean()
-                        && payload.has("active") && payload.get("active").getAsBoolean()
-                        && !currentVideoId.isEmpty();
+                        && payload.has("active") && payload.get("active").getAsBoolean();
                 }
                 catch (RuntimeException exception)
                 {
-                    pairedBrowserActive = false;
+                    if (requestedToken.equals(pairingToken)) pairedBrowserActive = false;
                     log.debug("Invalid MENNICA Radio paired browser status response", exception);
                 }
                 finally
@@ -1261,7 +1260,7 @@ public class MennicaRadioPlugin extends Plugin
     /** Submit a user-triggered vote for the current video and playback instance. */
     private void submitSkipVote()
     {
-        if (!running || !config.enabled() || !config.connectToWebsite() || pairingToken == null || pairingToken.isEmpty() || !pairedBrowserActive)
+        if (!running || !config.enabled() || !config.connectToWebsite() || pairingToken == null || pairingToken.isEmpty() || !pairedBrowserActive || !config.trackOverlaySkipEnabled())
         {
             return;
         }
@@ -1385,7 +1384,8 @@ public class MennicaRadioPlugin extends Plugin
         {
             String title = currentTrackTitle;
             boolean showTitle = config.trackTitleAnnouncementsEnabled() && title != null && !title.isEmpty();
-            boolean showSkip = config.trackOverlaySkipEnabled() && !currentTrackSkipVoted;
+            boolean showSkip = config.trackOverlaySkipEnabled() && !currentTrackSkipVoted
+                && !currentVideoId.isEmpty() && currentTrackStartedAt > 0L;
             boolean showSkipCount = config.skipCountEnabled()
                 && (currentSkipVotes > 0 || currentSkipListeners > 0);
             Rectangle bounds = getBounds();
@@ -1550,13 +1550,34 @@ public class MennicaRadioPlugin extends Plugin
         }
     }
 
+    /** Demand for the three event streams is independent of track and pairing. */
+    private boolean radioEventsNeeded()
+    {
+        return running && config.enabled() && RadioPollingDemand.radioEvents(
+            config.publicChatEnabled(), config.privateChatEnabled(), config.clanChatEnabled());
+    }
+
+    private boolean listenerEventsNeeded()
+    {
+        return running && config.enabled() && config.listenerCountAnnouncementsEnabled()
+            && RadioPollingDemand.privateOrClan(config.privateChatEnabled(), config.clanChatEnabled());
+    }
+
+    private boolean discordEventsNeeded()
+    {
+        return running && config.enabled() && config.discordAnnouncementsEnabled()
+            && RadioPollingDemand.privateOrClan(config.privateChatEnabled(), config.clanChatEnabled());
+    }
+
     /** Consume new radio announcements using the event cursor. */
     private void pollIfEnabled()
     {
-        if (!running || !config.enabled() || requestInFlight.get())
+        if (!radioEventsNeeded())
         {
+            lastEventId = -1L;
             return;
         }
+        if (requestInFlight.get()) return;
 
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200)
@@ -1596,7 +1617,7 @@ public class MennicaRadioPlugin extends Plugin
             {
                 try (Response closeable = response)
                 {
-                    if (!running || !config.enabled()) return;
+                    if (!radioEventsNeeded()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         return;
@@ -1641,6 +1662,7 @@ public class MennicaRadioPlugin extends Plugin
                         }
 
                         clientThread.invoke(() -> {
+                            if (!radioEventsNeeded()) return;
                             // Route announcements only to the chat tabs selected in the plugin configuration.
                             if (config.publicChatEnabled())
                             {
@@ -1672,7 +1694,7 @@ public class MennicaRadioPlugin extends Plugin
     /** Consume listener changes independently of the track feed. */
     private void pollListenerCountIfEnabled()
     {
-        if (!running || !config.enabled() || !config.listenerCountAnnouncementsEnabled())
+        if (!listenerEventsNeeded())
         {
             // Start from the current server cursor when the option is enabled again.
             lastListenerEventId = -1L;
@@ -1723,7 +1745,7 @@ public class MennicaRadioPlugin extends Plugin
             {
                 try (Response closeable = response)
                 {
-                    if (!running || !config.enabled()) return;
+                    if (!listenerEventsNeeded()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         return;
@@ -1769,6 +1791,7 @@ public class MennicaRadioPlugin extends Plugin
                             if (isFirstListenerAnnouncement(chatMessage))
                             {
                                 clientThread.invoke(() -> {
+                                    if (!listenerEventsNeeded()) return;
                                     if (config.privateChatEnabled())
                                     {
                                         client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, FIRST_LISTENER_MESSAGE, null);
@@ -1781,8 +1804,10 @@ public class MennicaRadioPlugin extends Plugin
                             }
                             else
                             {
-                                clientThread.invoke(() ->
-                                    client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, ""));
+                                clientThread.invoke(() -> {
+                                    if (listenerEventsNeeded() && config.clanChatEnabled())
+                                        client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
+                                });
                             }
                         }
                     }
@@ -1802,8 +1827,7 @@ public class MennicaRadioPlugin extends Plugin
     /** Consume Discord announcement events and add local notifications. */
     private void pollDiscordAnnouncementsIfEnabled()
     {
-        if (!running || !config.enabled() || !config.discordAnnouncementsEnabled()
-            || (!config.privateChatEnabled() && !config.clanChatEnabled()))
+        if (!discordEventsNeeded())
         {
             lastDiscordEventId = -1L;
             return;
@@ -1853,7 +1877,7 @@ public class MennicaRadioPlugin extends Plugin
             {
                 try (Response closeable = response)
                 {
-                    if (!running || !config.enabled()) return;
+                    if (!discordEventsNeeded()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         return;
@@ -1893,6 +1917,7 @@ public class MennicaRadioPlugin extends Plugin
 
                         String chatMessage = "W dziale ogloszenia pojawil sie nowy post! #miednica";
                         clientThread.invoke(() -> {
+                            if (!discordEventsNeeded()) return;
                             if (config.privateChatEnabled())
                             {
                                 client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, chatMessage, null);
@@ -2026,7 +2051,7 @@ public class MennicaRadioPlugin extends Plugin
     private void updateTrackAnnouncementClanChat()
     {
         clientThread.invoke(() -> {
-            if (trackAnnouncementClanMessage == null)
+            if (trackAnnouncementClanMessage == null || !config.clanChatEnabled() || !config.trackTitleAnnouncementsEnabled())
             {
                 return;
             }
@@ -2043,27 +2068,41 @@ public class MennicaRadioPlugin extends Plugin
             client.refreshChat();
         });
     }
+    private boolean currentTrackNeeded()
+    {
+        return running && config.enabled() && RadioPollingDemand.currentTrack(
+            config.trackTitleAnnouncementsEnabled(), config.clanChatEnabled(),
+            config.connectToWebsite() && pairingToken != null && !pairingToken.isEmpty() && pairedBrowserActive,
+            config.trackOverlaySkipEnabled(), config.skipCountEnabled());
+    }
+
+    /** Both absent and blank tracks invalidate the complete local playback instance. */
+    private void clearCurrentTrack(boolean empty)
+    {
+        lastTrackKey = null;
+        observedEmptyQueue = empty;
+        currentTrackTitle = "";
+        currentVideoId = "";
+        currentTrackStartedAt = 0L;
+        currentTrackDuration = 0D;
+        currentTrackPosition = 0D;
+        currentTrackPlaying = false;
+        currentTrackProgressUpdatedAt = 0L;
+        trackOverlayVisibleUntil = 0L;
+        trackAnnouncementClanMessage = null;
+        currentSkipVotes = 0;
+        currentSkipListeners = 0;
+        currentTrackSkipVoted = false;
+        skipStatusTrackKey = null;
+    }
+
     /** Refresh title, timing and overlay state; announce track transitions. */
     private void pollCurrentTrackIfEnabled()
     {
-        if (!running || !config.enabled())
+        if (!currentTrackNeeded())
         {
             lastTrackRequestNanos = RadioTrackPolling.NEVER;
-            lastTrackKey = null;
-            observedEmptyQueue = false;
-            currentTrackTitle = "";
-            currentVideoId = "";
-            currentTrackStartedAt = 0L;
-            currentTrackDuration = 0D;
-            currentTrackPosition = 0D;
-            currentTrackPlaying = false;
-            currentTrackProgressUpdatedAt = 0L;
-            trackOverlayVisibleUntil = 0L;
-            trackAnnouncementClanMessage = null;
-            currentSkipVotes = 0;
-            currentSkipListeners = 0;
-            currentTrackSkipVoted = false;
-            skipStatusTrackKey = null;
+            clearCurrentTrack(false);
             return;
         }
         final long now = System.nanoTime();
@@ -2105,7 +2144,7 @@ public class MennicaRadioPlugin extends Plugin
             {
                 try (Response closeable = response)
                 {
-                    if (!running || !config.enabled()) return;
+                    if (!currentTrackNeeded()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         return;
@@ -2119,20 +2158,7 @@ public class MennicaRadioPlugin extends Plugin
                     if (!payload.has("videoId") || payload.get("videoId").isJsonNull()
                         || !payload.has("title") || payload.get("title").isJsonNull())
                     {
-                        observedEmptyQueue = true;
-                        lastTrackKey = null;
-                        currentTrackTitle = "";
-                        currentVideoId = "";
-                        currentTrackStartedAt = 0L;
-                        currentTrackDuration = 0D;
-                        currentTrackPosition = 0D;
-                        currentTrackPlaying = false;
-                        currentTrackProgressUpdatedAt = 0L;
-                        trackAnnouncementClanMessage = null;
-                        currentSkipVotes = 0;
-                        currentSkipListeners = 0;
-                        currentTrackSkipVoted = false;
-                        skipStatusTrackKey = null;
+                        clearCurrentTrack(true);
                         return;
                     }
 
@@ -2142,8 +2168,7 @@ public class MennicaRadioPlugin extends Plugin
 
                     if (videoId.isEmpty() || title.isEmpty())
                     {
-                        observedEmptyQueue = true;
-                        lastTrackKey = null;
+                        clearCurrentTrack(true);
                         return;
                     }
 
@@ -2175,7 +2200,7 @@ public class MennicaRadioPlugin extends Plugin
                         if (announceFirstAfterEmptyQueue)
                         {
                             trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
-                            if (config.trackTitleAnnouncementsEnabled())
+                            if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
                             {
                                 String chatMessage = "Aktualnie gramy: " + title;
                                 if (config.enabled() && config.skipCountEnabled()
@@ -2185,6 +2210,8 @@ public class MennicaRadioPlugin extends Plugin
                                 }
                                 final String announcement = chatMessage;
                                 clientThread.invoke(() -> {
+                                    if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
+                                        || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
                                     trackAnnouncementClanMessage = client.addChatMessage(
                                         ChatMessageType.CLAN_MESSAGE, "", announcement, "");
                                 });
@@ -2201,7 +2228,7 @@ public class MennicaRadioPlugin extends Plugin
                         {
                             trackOverlayVisibleUntil = System.currentTimeMillis() + 8000L;
                             trackAnnouncementClanMessage = null;
-                            if (config.trackTitleAnnouncementsEnabled())
+                            if (config.trackTitleAnnouncementsEnabled() && config.clanChatEnabled())
                             {
                                 String chatMessage = "Aktualnie gramy: " + title;
                                 if (config.enabled() && config.skipCountEnabled()
@@ -2211,6 +2238,8 @@ public class MennicaRadioPlugin extends Plugin
                                 }
                                 final String announcement = chatMessage;
                                 clientThread.invoke(() -> {
+                                    if (!currentTrackNeeded() || !config.trackTitleAnnouncementsEnabled()
+                                        || !config.clanChatEnabled() || !trackKey.equals(lastTrackKey)) return;
                                     trackAnnouncementClanMessage = client.addChatMessage(
                                         ChatMessageType.CLAN_MESSAGE, "", announcement, "");
                                 });
