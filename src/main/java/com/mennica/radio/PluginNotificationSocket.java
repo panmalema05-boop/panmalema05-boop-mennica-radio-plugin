@@ -15,7 +15,11 @@ final class PluginNotificationSocket
     private volatile String cofferValue;
     private long cofferUpdatedAt;
     synchronized boolean cofferReady() { return ready && cofferReady; }
-    synchronized String cofferValue() { return cofferReady()?cofferValue:null; }
+    synchronized CofferSnapshot cofferSnapshot() { return cofferReady() && cofferValue!=null ? new CofferSnapshot(cofferValue,cofferUpdatedAt):null; }
+    static final class CofferSnapshot {
+        final String value; final long updatedAt;
+        CofferSnapshot(String value,long updatedAt){this.value=value;this.updatedAt=updatedAt;}
+    }
     private long openedAt, retryAt = Long.MIN_VALUE;
     private int failures;
 
