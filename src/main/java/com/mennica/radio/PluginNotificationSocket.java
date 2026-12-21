@@ -10,16 +10,21 @@ final class PluginNotificationSocket
 {
     private final NotificationPushCadence cadence = new NotificationPushCadence();
     private WebSocket socket;
-    private boolean ready, unsupported;
+    private boolean ready, unsupported, cofferReady;
+    private boolean legacyProtocol;
+    private volatile String cofferValue;
+    private long cofferUpdatedAt;
+    synchronized boolean cofferReady() { return ready && cofferReady; }
+    synchronized String cofferValue() { return cofferReady()?cofferValue:null; }
     private long openedAt, retryAt = Long.MIN_VALUE;
     private int failures;
 
     synchronized void reset() {
         stop();
-        unsupported=false; failures=0; retryAt=Long.MIN_VALUE;
+        unsupported=false; legacyProtocol=false; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -38,7 +43,7 @@ final class PluginNotificationSocket
         if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
         openedAt=now;
         try {
-            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events").build();
+            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(legacyProtocol?"":"?coffer=1")).build();
             OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
                 .pingInterval(0,TimeUnit.SECONDS).build();
@@ -54,7 +59,10 @@ final class PluginNotificationSocket
                     int code=response==null?0:response.code();
                     // Old API/static page or incompatible policy: just use HTTP for this session.
                     boolean unavailable=code==200 || (code>=400 && code<500 && code!=429);
-                    fail(ws,unavailable,System.nanoTime());
+                    synchronized (PluginNotificationSocket.this) {
+                        if(ws==socket && code==400 && !legacyProtocol){legacyProtocol=true;fail(ws,false,System.nanoTime());}
+                        else fail(ws,unavailable,System.nanoTime());
+                    }
                 }
             });
         } catch(RuntimeException e) {
@@ -66,16 +74,24 @@ final class PluginNotificationSocket
         try {
             if(raw.length()>256)throw new IllegalArgumentException();
             JsonObject m=new JsonParser().parse(raw).getAsJsonObject();
-            if(m.size()!=2 || !m.get("version").getAsString().equals("1"))throw new IllegalArgumentException();
+            if(!m.get("version").getAsString().equals("1"))throw new IllegalArgumentException();
             String type=m.get("type").getAsString();
-            if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
+            if("plugin-coffer-value".equals(type) && ready && cofferReady && m.size()==4) {
+                String value=m.get("value").getAsString(); long ts=m.get("updatedAt").getAsLong();
+                if(value.isEmpty()||value.length()>40||ts<=0)throw new IllegalArgumentException();
+                if(ts>=cofferUpdatedAt){cofferUpdatedAt=ts;cofferValue=value;}
+                return;
+            }
+            if(m.size()!=2)throw new IllegalArgumentException();
+            if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
+            else if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
             else if("plugin-events-invalidated".equals(type) && ready) cadence.invalidate();
             else throw new IllegalArgumentException();
         }catch(RuntimeException e){fail(ws,true,System.nanoTime());}
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;ws.cancel();
+        socket=null;ready=false;cofferReady=false;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
