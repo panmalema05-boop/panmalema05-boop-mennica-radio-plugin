@@ -108,6 +108,8 @@ public class MennicaRadioPlugin extends Plugin
     private final java.util.List<java.util.concurrent.ScheduledFuture<?>> scheduledTasks = new java.util.ArrayList<>();
     private volatile boolean running;
     private final AtomicBoolean requestInFlight = new AtomicBoolean(false);
+    private final PluginNotificationSocket notificationSocket = new PluginNotificationSocket();
+    private volatile boolean notificationBatchSupported;
     private final AtomicBoolean combinedEventsInFlight = new AtomicBoolean(false);
     private final RadioEventPolling combinedRadioPolling = new RadioEventPolling(false);
     private final RadioEventPolling combinedDiscordPolling = new RadioEventPolling(true);
@@ -171,6 +173,8 @@ public class MennicaRadioPlugin extends Plugin
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
+        notificationSocket.reset();
+        notificationBatchSupported = false;
         combinedEventsInFlight.set(false);
         legacyEventTransport = false;
         combinedDemandMask = 0;
@@ -325,6 +329,7 @@ public class MennicaRadioPlugin extends Plugin
     protected void shutDown()
     {
         running = false;
+        notificationSocket.stop();
         for (java.util.concurrent.ScheduledFuture<?> task : scheduledTasks) task.cancel(false);
         scheduledTasks.clear();
         clanChatFilterManager.stop();
@@ -1598,10 +1603,13 @@ public class MennicaRadioPlugin extends Plugin
             combinedDemandMask = mask;
             combinedRadioPolling.reset();
             combinedDiscordPolling.reset();
+            notificationSocket.invalidate();
         }
-        if (mask == 0 || combinedEventsInFlight.get()) return;
+        if (mask == 0) { notificationSocket.stop(); return; }
+        if (combinedEventsInFlight.get()) return;
         if (legacyEventTransport)
         {
+            notificationSocket.stop();
             pollIfEnabled();
             pollListenerCountIfEnabled();
             pollDiscordAnnouncementsIfEnabled();
@@ -1609,9 +1617,13 @@ public class MennicaRadioPlugin extends Plugin
         }
         final RadioEventPolling cadence = (mask & 3) != 0 ? combinedRadioPolling : combinedDiscordPolling;
         final long now = System.nanoTime();
-        if (!cadence.isDue(now, radioTrafficActive())) return;
         String base = MennicaNetwork.serverBase(config.serverUrl());
-        if (!base.startsWith("https://") || base.length() > 200) return;
+        if (!base.startsWith("https://") || base.length() > 200) { notificationSocket.stop(); return; }
+        // Do not probe a native socket on old deployments lacking the R5b batch.
+        if (notificationBatchSupported) notificationSocket.tick(serviceHttp, base, now);
+        final boolean pushed = notificationSocket.ready();
+        if (pushed ? !notificationSocket.isDue(now, cadence.intervalSeconds(now, radioTrafficActive()) == 5)
+                   : !cadence.isDue(now, radioTrafficActive())) return;
         HttpUrl url = HttpUrl.parse(base + "/api/radio/plugin/events-batch");
         if (url == null || !combinedEventsInFlight.compareAndSet(false,true)) return;
         final int requestedMask = mask;
@@ -1622,6 +1634,7 @@ public class MennicaRadioPlugin extends Plugin
         if ((mask & 4) != 0) query.addQueryParameter("discord", Long.toString(discordAfter));
         Request request = MennicaNetwork.request(this).url(query.build()).header("Accept","application/json").get().build();
         cadence.attempted(now);
+        if (pushed) notificationSocket.attempted(now);
         serviceHttp.newCall(request).enqueue(new Callback()
         {
             @Override public void onFailure(Call call, IOException exception)
@@ -1641,6 +1654,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
                     JsonObject payload = gson.fromJson(closeable.body().string(), JsonObject.class);
                     JsonObject streams = RadioEventBatch.validate(payload, requestedMask, radioAfter, listenerAfter, discordAfter);
+                    notificationBatchSupported = true;
                     int n = 0;
                     if ((requestedMask & 1) != 0 && radioEventsNeeded() && lastEventId == radioAfter)
                         n = Math.max(n, consumeRadioEvents(streams.getAsJsonObject("radio")));

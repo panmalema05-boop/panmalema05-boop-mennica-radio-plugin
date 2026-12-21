@@ -1,0 +1,88 @@
+package com.mennica.radio;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import okhttp3.*;
+import java.util.concurrent.TimeUnit;
+
+/** Public read-only native event hints; no pairing token, presence or application data sent. */
+final class PluginNotificationSocket
+{
+    private final NotificationPushCadence cadence = new NotificationPushCadence();
+    private WebSocket socket;
+    private boolean ready, unsupported;
+    private long openedAt, retryAt = Long.MIN_VALUE;
+    private int failures;
+
+    synchronized void reset() {
+        stop();
+        unsupported=false; failures=0; retryAt=Long.MIN_VALUE;
+    }
+    synchronized void stop() {
+        WebSocket old=socket; socket=null; ready=false;
+        if(old!=null) old.cancel();
+        cadence.reset();
+    }
+    synchronized boolean ready() { return ready; }
+    void invalidate() { cadence.invalidate(); }
+    boolean isDue(long now,boolean backlog) { return cadence.isDue(now,backlog); }
+    void attempted(long now) { cadence.attempted(now); }
+
+    synchronized void tick(OkHttpClient http,String base,long now)
+    {
+        if(unsupported)return;
+        if(socket!=null) {
+            if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
+            return;
+        }
+        if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
+        openedAt=now;
+        try {
+            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events").build();
+            OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+                .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+                .pingInterval(0,TimeUnit.SECONDS).build();
+            socket=nativeClient.newWebSocket(request,new WebSocketListener(){
+                @Override public void onMessage(WebSocket ws,String raw) { receive(ws,raw); }
+                @Override public void onClosing(WebSocket ws,int code,String reason) {
+                    fail(ws,code==1008,System.nanoTime());
+                }
+                @Override public void onClosed(WebSocket ws,int code,String reason) {
+                    fail(ws,code==1008,System.nanoTime());
+                }
+                @Override public void onFailure(WebSocket ws,Throwable error,Response response) {
+                    int code=response==null?0:response.code();
+                    // Old API/static page or incompatible policy: just use HTTP for this session.
+                    boolean unavailable=code==200 || (code>=400 && code<500 && code!=429);
+                    fail(ws,unavailable,System.nanoTime());
+                }
+            });
+        } catch(RuntimeException e) {
+            scheduleRetry(now);
+        }
+    }
+    private synchronized void receive(WebSocket ws,String raw) {
+        if(ws!=socket)return;
+        try {
+            if(raw.length()>256)throw new IllegalArgumentException();
+            JsonObject m=new JsonParser().parse(raw).getAsJsonObject();
+            if(m.size()!=2 || !m.get("version").getAsString().equals("1"))throw new IllegalArgumentException();
+            String type=m.get("type").getAsString();
+            if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
+            else if("plugin-events-invalidated".equals(type) && ready) cadence.invalidate();
+            else throw new IllegalArgumentException();
+        }catch(RuntimeException e){fail(ws,true,System.nanoTime());}
+    }
+    private synchronized void fail(WebSocket ws,boolean permanent,long now) {
+        if(ws!=socket)return;
+        socket=null;ready=false;ws.cancel();
+        if(permanent)unsupported=true;
+        else scheduleRetry(now);
+    }
+    private void scheduleRetry(long now) {
+        failures=Math.min(4, failures+1);
+        // 60/120/240/300s, jitter to avoid synchronized reconnects after an outage.
+        long seconds=Math.min(300,60L<<(failures-1));
+        retryAt=now+TimeUnit.SECONDS.toNanos(seconds+java.util.concurrent.ThreadLocalRandom.current().nextInt(0,16));
+    }
+}
