@@ -108,6 +108,11 @@ public class MennicaRadioPlugin extends Plugin
     private final java.util.List<java.util.concurrent.ScheduledFuture<?>> scheduledTasks = new java.util.ArrayList<>();
     private volatile boolean running;
     private final AtomicBoolean requestInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean combinedEventsInFlight = new AtomicBoolean(false);
+    private final RadioEventPolling combinedRadioPolling = new RadioEventPolling(false);
+    private final RadioEventPolling combinedDiscordPolling = new RadioEventPolling(true);
+    private volatile boolean legacyEventTransport;
+    private int combinedDemandMask;
     private final RadioEventPolling radioEventPolling = new RadioEventPolling(false);
     private final RadioEventPolling listenerEventPolling = new RadioEventPolling(false);
     private final RadioEventPolling discordEventPolling = new RadioEventPolling(true);
@@ -166,6 +171,11 @@ public class MennicaRadioPlugin extends Plugin
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
+        combinedEventsInFlight.set(false);
+        legacyEventTransport = false;
+        combinedDemandMask = 0;
+        combinedRadioPolling.reset();
+        combinedDiscordPolling.reset();
         radioEventPolling.reset();
         listenerEventPolling.reset();
         discordEventPolling.reset();
@@ -299,15 +309,11 @@ public class MennicaRadioPlugin extends Plugin
     private void startRadioPolling()
     {
         scheduler = Executors.newSingleThreadScheduledExecutor();
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollIfEnabled, 3L,
-            1L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollListenerCountIfEnabled, 5L,
+        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollNotificationFeeds, 3L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollCurrentTrackIfEnabled, 2L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollSkipStatusIfEnabled, 3L,
-            1L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollDiscordAnnouncementsIfEnabled, 9L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairedBrowserStatus, 2L, 1L, TimeUnit.SECONDS));
@@ -1579,6 +1585,256 @@ public class MennicaRadioPlugin extends Plugin
         return pairedBrowserActive || !currentVideoId.isEmpty();
     }
 
+    /** One request for selected public feeds; legacy transport is a session-local fallback. */
+    private void pollNotificationFeeds()
+    {
+        if (!running) return;
+        int mask = 0;
+        if (radioEventsNeeded()) mask |= 1; else { lastEventId = -1L; radioEventPolling.reset(); }
+        if (listenerEventsNeeded()) mask |= 2; else { lastListenerEventId = -1L; listenerEventPolling.reset(); }
+        if (discordEventsNeeded()) mask |= 4; else { lastDiscordEventId = -1L; discordEventPolling.reset(); }
+        if (mask != combinedDemandMask)
+        {
+            combinedDemandMask = mask;
+            combinedRadioPolling.reset();
+            combinedDiscordPolling.reset();
+        }
+        if (mask == 0 || combinedEventsInFlight.get()) return;
+        if (legacyEventTransport)
+        {
+            pollIfEnabled();
+            pollListenerCountIfEnabled();
+            pollDiscordAnnouncementsIfEnabled();
+            return;
+        }
+        final RadioEventPolling cadence = (mask & 3) != 0 ? combinedRadioPolling : combinedDiscordPolling;
+        final long now = System.nanoTime();
+        if (!cadence.isDue(now, radioTrafficActive())) return;
+        String base = MennicaNetwork.serverBase(config.serverUrl());
+        if (!base.startsWith("https://") || base.length() > 200) return;
+        HttpUrl url = HttpUrl.parse(base + "/api/radio/plugin/events-batch");
+        if (url == null || !combinedEventsInFlight.compareAndSet(false,true)) return;
+        final int requestedMask = mask;
+        final long radioAfter = lastEventId, listenerAfter = lastListenerEventId, discordAfter = lastDiscordEventId;
+        HttpUrl.Builder query = url.newBuilder();
+        if ((mask & 1) != 0) query.addQueryParameter("radio", Long.toString(radioAfter));
+        if ((mask & 2) != 0) query.addQueryParameter("listeners", Long.toString(listenerAfter));
+        if ((mask & 4) != 0) query.addQueryParameter("discord", Long.toString(discordAfter));
+        Request request = MennicaNetwork.request(this).url(query.build()).header("Accept","application/json").get().build();
+        cadence.attempted(now);
+        serviceHttp.newCall(request).enqueue(new Callback()
+        {
+            @Override public void onFailure(Call call, IOException exception)
+            {
+                if (running) legacyEventTransport = true;
+                combinedEventsInFlight.set(false);
+            }
+            @Override public void onResponse(Call call, Response response) throws IOException
+            {
+                try (Response closeable = response)
+                {
+                    if (!running) return;
+                    if (!closeable.isSuccessful() || closeable.body() == null)
+                    {
+                        legacyEventTransport = true;
+                        return;
+                    }
+                    JsonObject payload = gson.fromJson(closeable.body().string(), JsonObject.class);
+                    JsonObject streams = RadioEventBatch.validate(payload, requestedMask, radioAfter, listenerAfter, discordAfter);
+                    int n = 0;
+                    if ((requestedMask & 1) != 0 && radioEventsNeeded() && lastEventId == radioAfter)
+                        n = Math.max(n, consumeRadioEvents(streams.getAsJsonObject("radio")));
+                    if ((requestedMask & 2) != 0 && listenerEventsNeeded() && lastListenerEventId == listenerAfter)
+                        n = Math.max(n, consumeListenerEvents(streams.getAsJsonObject("listeners")));
+                    if ((requestedMask & 4) != 0 && discordEventsNeeded() && lastDiscordEventId == discordAfter)
+                        n = Math.max(n, consumeDiscordEvents(streams.getAsJsonObject("discord")));
+                    cadence.received(System.nanoTime(), n);
+                }
+                catch (RuntimeException | IOException exception)
+                {
+                    if (running) legacyEventTransport = true;
+                    log.debug("Notification batch unavailable; using legacy feeds", exception);
+                }
+                finally { combinedEventsInFlight.set(false); }
+            }
+        });
+    }
+
+    private int consumeRadioEvents(JsonObject payload)
+    {
+        if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
+        {
+            return 0;
+        }
+
+        if (lastEventId < 0 && payload.has("cursor"))
+        {
+            lastEventId = payload.get("cursor").getAsLong();
+            return 0;
+        }
+
+        JsonArray events = payload.getAsJsonArray("events");
+        final long before = lastEventId;
+        for (JsonElement element : events)
+        {
+            if (!element.isJsonObject())
+            {
+                continue;
+            }
+            JsonObject event = element.getAsJsonObject();
+            if (!event.has("id") || !event.has("message"))
+            {
+                continue;
+            }
+            long id = event.get("id").getAsLong();
+            String message = event.get("message").getAsString();
+            if (id <= lastEventId || message.trim().isEmpty() || message.length() > 160)
+            {
+                continue;
+            }
+
+            lastEventId = id;
+            String chatMessage = toRuneLiteText(message);
+            if (chatMessage.isEmpty())
+            {
+                continue;
+            }
+
+            clientThread.invoke(() -> {
+                if (!radioEventsNeeded()) return;
+                // Route announcements only to the chat tabs selected in the plugin configuration.
+                if (config.publicChatEnabled())
+                {
+                    client.addChatMessage(ChatMessageType.PUBLICCHAT, CHAT_SENDER, chatMessage, null);
+                }
+                if (config.privateChatEnabled() && !isFirstListenerAnnouncement(chatMessage))
+                {
+                    client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, chatMessage, null);
+                }
+                if (config.clanChatEnabled())
+                {
+                    client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
+                }
+            });
+        }
+        return lastEventId > before ? events.size() : 0;
+    }
+
+    private int consumeListenerEvents(JsonObject payload)
+    {
+        if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
+        {
+            return 0;
+        }
+
+        if (lastListenerEventId < 0 && payload.has("cursor"))
+        {
+            lastListenerEventId = payload.get("cursor").getAsLong();
+            return 0;
+        }
+
+        JsonArray events = payload.getAsJsonArray("events");
+        final long before = lastListenerEventId;
+        for (JsonElement element : events)
+        {
+            if (!element.isJsonObject())
+            {
+                continue;
+            }
+            JsonObject event = element.getAsJsonObject();
+            if (!event.has("id") || !event.has("message"))
+            {
+                continue;
+            }
+
+            long id = event.get("id").getAsLong();
+            String message = event.get("message").getAsString();
+            if (id <= lastListenerEventId)
+            {
+                continue;
+            }
+            lastListenerEventId = id;
+
+            String chatMessage = toRuneLiteText(message);
+            if (!chatMessage.isEmpty())
+            {
+                // The first listener gets a short Clan message and a longer private invite.
+                if (isFirstListenerAnnouncement(chatMessage))
+                {
+                    clientThread.invoke(() -> {
+                        if (!listenerEventsNeeded()) return;
+                        if (config.privateChatEnabled())
+                        {
+                            client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, FIRST_LISTENER_MESSAGE, null);
+                        }
+                        if (config.clanChatEnabled())
+                        {
+                            client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", "Ktos rozkreca imprezke na Miednicy!", "");
+                        }
+                    });
+                }
+                else
+                {
+                    clientThread.invoke(() -> {
+                        if (listenerEventsNeeded() && config.clanChatEnabled())
+                            client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
+                    });
+                }
+            }
+        }
+        return lastListenerEventId > before ? events.size() : 0;
+    }
+
+    private int consumeDiscordEvents(JsonObject payload)
+    {
+        if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
+        {
+            return 0;
+        }
+
+        if (lastDiscordEventId < 0 && payload.has("cursor"))
+        {
+            lastDiscordEventId = payload.get("cursor").getAsLong();
+            return 0;
+        }
+
+        JsonArray events = payload.getAsJsonArray("events");
+        final long before = lastDiscordEventId;
+        for (JsonElement element : events)
+        {
+            if (!element.isJsonObject())
+            {
+                continue;
+            }
+            JsonObject event = element.getAsJsonObject();
+            if (!event.has("id"))
+            {
+                continue;
+            }
+
+            long id = event.get("id").getAsLong();
+            if (id <= lastDiscordEventId)
+            {
+                continue;
+            }
+            lastDiscordEventId = id;
+
+            String chatMessage = "W dziale ogloszenia pojawil sie nowy post! #miednica";
+            clientThread.invoke(() -> {
+                if (!discordEventsNeeded()) return;
+                if (config.privateChatEnabled())
+                {
+                    client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, chatMessage, null);
+                }
+                if (config.clanChatEnabled())
+                {
+                    client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
+                }
+            });
+        }
+        return lastDiscordEventId > before ? events.size() : 0;
+    }
+
     /** Consume new radio announcements using the event cursor. */
     private void pollIfEnabled()
     {
@@ -1637,62 +1893,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
-                    {
-                        return;
-                    }
-
-                    if (lastEventId < 0 && payload.has("cursor"))
-                    {
-                        lastEventId = payload.get("cursor").getAsLong();
-                        return;
-                    }
-
-                    JsonArray events = payload.getAsJsonArray("events");
-                    final long before = lastEventId;
-                    for (JsonElement element : events)
-                    {
-                        if (!element.isJsonObject())
-                        {
-                            continue;
-                        }
-                        JsonObject event = element.getAsJsonObject();
-                        if (!event.has("id") || !event.has("message"))
-                        {
-                            continue;
-                        }
-                        long id = event.get("id").getAsLong();
-                        String message = event.get("message").getAsString();
-                        if (id <= lastEventId || message.trim().isEmpty() || message.length() > 160)
-                        {
-                            continue;
-                        }
-
-                        lastEventId = id;
-                        String chatMessage = toRuneLiteText(message);
-                        if (chatMessage.isEmpty())
-                        {
-                            continue;
-                        }
-
-                        clientThread.invoke(() -> {
-                            if (!radioEventsNeeded()) return;
-                            // Route announcements only to the chat tabs selected in the plugin configuration.
-                            if (config.publicChatEnabled())
-                            {
-                                client.addChatMessage(ChatMessageType.PUBLICCHAT, CHAT_SENDER, chatMessage, null);
-                            }
-                            if (config.privateChatEnabled() && !isFirstListenerAnnouncement(chatMessage))
-                            {
-                                client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, chatMessage, null);
-                            }
-                            if (config.clanChatEnabled())
-                            {
-                                client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
-                            }
-                        });
-                    }
-                    radioEventPolling.received(System.nanoTime(), lastEventId > before ? events.size() : 0);
+                    radioEventPolling.received(System.nanoTime(), consumeRadioEvents(payload));
                 }
                 catch (RuntimeException exception)
                 {
@@ -1767,67 +1968,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
-                    {
-                        return;
-                    }
-
-                    if (lastListenerEventId < 0 && payload.has("cursor"))
-                    {
-                        lastListenerEventId = payload.get("cursor").getAsLong();
-                        return;
-                    }
-
-                    JsonArray events = payload.getAsJsonArray("events");
-                    final long before = lastListenerEventId;
-                    for (JsonElement element : events)
-                    {
-                        if (!element.isJsonObject())
-                        {
-                            continue;
-                        }
-                        JsonObject event = element.getAsJsonObject();
-                        if (!event.has("id") || !event.has("message"))
-                        {
-                            continue;
-                        }
-
-                        long id = event.get("id").getAsLong();
-                        String message = event.get("message").getAsString();
-                        if (id <= lastListenerEventId)
-                        {
-                            continue;
-                        }
-                        lastListenerEventId = id;
-
-                        String chatMessage = toRuneLiteText(message);
-                        if (!chatMessage.isEmpty())
-                        {
-                            // The first listener gets a short Clan message and a longer private invite.
-                            if (isFirstListenerAnnouncement(chatMessage))
-                            {
-                                clientThread.invoke(() -> {
-                                    if (!listenerEventsNeeded()) return;
-                                    if (config.privateChatEnabled())
-                                    {
-                                        client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, FIRST_LISTENER_MESSAGE, null);
-                                    }
-                                    if (config.clanChatEnabled())
-                                    {
-                                        client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", "Ktos rozkreca imprezke na Miednicy!", "");
-                                    }
-                                });
-                            }
-                            else
-                            {
-                                clientThread.invoke(() -> {
-                                    if (listenerEventsNeeded() && config.clanChatEnabled())
-                                        client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
-                                });
-                            }
-                        }
-                    }
-                    listenerEventPolling.received(System.nanoTime(), lastListenerEventId > before ? events.size() : 0);
+                    listenerEventPolling.received(System.nanoTime(), consumeListenerEvents(payload));
                 }
                 catch (RuntimeException exception)
                 {
@@ -1901,52 +2042,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null || !payload.has("events") || !payload.get("events").isJsonArray())
-                    {
-                        return;
-                    }
-
-                    if (lastDiscordEventId < 0 && payload.has("cursor"))
-                    {
-                        lastDiscordEventId = payload.get("cursor").getAsLong();
-                        return;
-                    }
-
-                    JsonArray events = payload.getAsJsonArray("events");
-                    final long before = lastDiscordEventId;
-                    for (JsonElement element : events)
-                    {
-                        if (!element.isJsonObject())
-                        {
-                            continue;
-                        }
-                        JsonObject event = element.getAsJsonObject();
-                        if (!event.has("id"))
-                        {
-                            continue;
-                        }
-
-                        long id = event.get("id").getAsLong();
-                        if (id <= lastDiscordEventId)
-                        {
-                            continue;
-                        }
-                        lastDiscordEventId = id;
-
-                        String chatMessage = "W dziale ogloszenia pojawil sie nowy post! #miednica";
-                        clientThread.invoke(() -> {
-                            if (!discordEventsNeeded()) return;
-                            if (config.privateChatEnabled())
-                            {
-                                client.addChatMessage(ChatMessageType.PRIVATECHAT, CHAT_SENDER, chatMessage, null);
-                            }
-                            if (config.clanChatEnabled())
-                            {
-                                client.addChatMessage(ChatMessageType.CLAN_MESSAGE, "", chatMessage, "");
-                            }
-                        });
-                    }
-                    discordEventPolling.received(System.nanoTime(), lastDiscordEventId > before ? events.size() : 0);
+                    discordEventPolling.received(System.nanoTime(), consumeDiscordEvents(payload));
                 }
                 catch (RuntimeException exception)
                 {
