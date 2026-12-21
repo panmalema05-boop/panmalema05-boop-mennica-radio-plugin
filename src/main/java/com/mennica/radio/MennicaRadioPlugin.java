@@ -135,6 +135,8 @@ public class MennicaRadioPlugin extends Plugin
     private volatile boolean observedEmptyQueue = false;
     private final AtomicBoolean snapshotInFlight = new AtomicBoolean(false);
     private volatile boolean snapshotLegacy;
+    private volatile int snapshotFailures;
+    private volatile long snapshotFailureAt;
     private volatile boolean snapshotFallbackReset;
     private final AtomicBoolean trackRequestInFlight = new AtomicBoolean(false);
     // Scheduler-thread owned; only actual current-track attempts advance the cadence.
@@ -185,6 +187,7 @@ public class MennicaRadioPlugin extends Plugin
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
         snapshotLegacy = false;
+        snapshotFailures = 0;
         snapshotFallbackReset = false;
         notificationSocket.reset();
         notificationBatchSupported = false;
@@ -1231,6 +1234,8 @@ public class MennicaRadioPlugin extends Plugin
         final boolean trackDue = trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
         final boolean skipDue = skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
         if (!statusDue && !trackDue && !skipDue) return;
+        final int failures = snapshotFailures;
+        if (failures > 0 && now - snapshotFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         // A fast status, known-track and SKIP read share the same 5-second window.
         final boolean status = statusDue || (fast && (trackDue || skipDue));
         final boolean track = trackDue || (trackWanted && !observedEmptyQueue && (statusDue || skipDue));
@@ -1265,8 +1270,8 @@ public class MennicaRadioPlugin extends Plugin
                 if (running && token.equals(pairingToken))
                 {
                     if (status) pairedBrowserActive = false;
-                    snapshotFallbackReset = true;
-                    snapshotLegacy = true;
+                    snapshotFailureAt = System.nanoTime();
+                    snapshotFailures = Math.min(4, snapshotFailures + 1);
                 }
                 snapshotInFlight.set(false);
             }
@@ -1276,6 +1281,12 @@ public class MennicaRadioPlugin extends Plugin
                 try (Response closeable = response)
                 {
                     if (!running || !config.connectToWebsite() || !token.equals(pairingToken)) return;
+                    if (closeable.code() == 404 || closeable.code() == 405 || closeable.code() == 501)
+                    {
+                        snapshotFallbackReset = true;
+                        snapshotLegacy = true;
+                        return;
+                    }
                     if (!closeable.isSuccessful() || closeable.body() == null)
                         throw new IllegalStateException("Snapshot unavailable");
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
@@ -1288,16 +1299,17 @@ public class MennicaRadioPlugin extends Plugin
                     if (!running || !config.connectToWebsite() || !token.equals(pairingToken)) return;
                     if (track) applyCurrentTrack(payload.getAsJsonObject("track"));
                     if (skip) applySkipStatus(payload.getAsJsonObject("skip"), token, key, generation);
+                    snapshotFailures = 0;
                 }
-                catch (RuntimeException exception)
+                catch (RuntimeException | IOException exception)
                 {
                     if (running && token.equals(pairingToken))
                     {
                         if (status) pairedBrowserActive = false;
-                        snapshotFallbackReset = true;
-                        snapshotLegacy = true;
+                        snapshotFailureAt = System.nanoTime();
+                        snapshotFailures = Math.min(4, snapshotFailures + 1);
                     }
-                    log.debug("MENNICA Radio snapshot unavailable, using legacy polling", exception);
+                    log.debug("MENNICA Radio snapshot unavailable, retrying with backoff", exception);
                 }
                 finally
                 {
