@@ -1,0 +1,3 @@
+# Clan roster synchronization
+
+Integrated on top of Boss Week commit c8671affadba33f89711d3dd9044697313ac64c9. Pairing is the only user-facing switch; every active pairing can submit the roster without administrator approval. The client sends only names and rank titles from the complete Polska ClanSettings roster, after two identical snapshots, with a 50 tick wait bound. A new pairing token or game login resets the attempt; world hops do not. Unpairing cancels outstanding requests. No periodic server polling. Existing users should re-pair before release to acknowledge expanded data disclosure. Build and live login verification pending.
