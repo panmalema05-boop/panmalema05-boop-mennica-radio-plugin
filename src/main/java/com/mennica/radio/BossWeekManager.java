@@ -103,10 +103,13 @@ final class BossWeekManager
         return "HTTP " + code;
     }
     private boolean requestInFlight;
+    private long directRetryAt;
+
 
     synchronized void start()
     {
         serviceHttp = MennicaNetwork.client(injectedHttpClient);
+        directRetryAt = 0;
         running = true;
     }
 
@@ -211,7 +214,8 @@ final class BossWeekManager
             return;
         }
 
-        submitDirect(kill);
+        if (directRetryAt != 0 && System.nanoTime() - directRetryAt < 0) submitLegacy(kill);
+        else submitDirect(kill);
     }
 
     private synchronized void submitDirect(KillEvent kill)
@@ -254,7 +258,15 @@ final class BossWeekManager
                 {
                     diagnostic = "Zapis KC • nie mozna odczytac odpowiedzi strony";
                 }
-                if (fallback && !call.isCanceled()) submitLegacy(kill);
+                if (fallback && !call.isCanceled())
+                {
+                    synchronized (BossWeekManager.this)
+                    {
+                        if (!running || pending.peekFirst() != kill) return;
+                        directRetryAt = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
+                        submitLegacy(kill);
+                    }
+                }
                 else finish(kill);
             }
         });
@@ -387,7 +399,8 @@ final class BossWeekManager
 
     private synchronized void finish(KillEvent completed)
     {
-        if (!pending.isEmpty() && pending.peekFirst() == completed) pending.removeFirst();
+        if (pending.peekFirst() != completed) return;
+        pending.removeFirst();
         requestInFlight = false;
         drain();
     }
