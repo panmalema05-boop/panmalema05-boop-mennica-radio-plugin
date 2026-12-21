@@ -1,0 +1,49 @@
+name: Build and test Radio Mennica
+
+on:
+  push:
+    branches:
+      - main
+      - 'optimization/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Java 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Compile and test
+        run: gradle clean build
+      - name: Verify JAR
+        run: test -s build/libs/mennica-radio.jar
+      - name: Upload compiled JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: radio-mennica
+          path: build/libs/mennica-radio.jar
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            build/test-results/test/
+            build/reports/tests/test/
+          if-no-files-found: warn
+          retention-days: 30
