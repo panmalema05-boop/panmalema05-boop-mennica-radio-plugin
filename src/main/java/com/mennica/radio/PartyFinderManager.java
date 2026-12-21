@@ -185,6 +185,8 @@ public class PartyFinderManager
     private ScheduledFuture<?> pollTask;
     private volatile PluginNotificationSocket partySocket;
     private long seenPartyRevision=Long.MIN_VALUE;
+    private boolean leaderPushActive;
+    private long leaderRevision=Long.MIN_VALUE;
     private JsonArray observerSnapshot;
     private long observerExpiry=Long.MAX_VALUE;
     void setPartySocket(PluginNotificationSocket socket){partySocket=socket;}
@@ -527,7 +529,7 @@ public class PartyFinderManager
     private void leaveSession()
     {
         listCadence.reset();
-        observerSnapshot=null;seenPartyRevision=Long.MIN_VALUE;observerExpiry=Long.MAX_VALUE;
+        observerSnapshot=null;seenPartyRevision=Long.MIN_VALUE;observerExpiry=Long.MAX_VALUE;leaderPushActive=false;leaderRevision=Long.MIN_VALUE;
         try
         {
             if (!mayHaveMembership && !membershipUncertain && !ownsRecruitment && !inParty) return;
@@ -568,6 +570,18 @@ public class PartyFinderManager
                     config.partyFinderNotifications(), config.partyFinderReminderSeconds());
                 final long now = System.nanoTime();
                 PluginNotificationSocket socket=partySocket;
+                boolean leaderPush=false;
+                if(ownsRecruitment && socket!=null){
+                    socket.tickPartyLease(token,selectedWorld,now);
+                    leaderPush=socket.leaseHealthy(now);
+                }
+                if(leaderPush!=leaderPushActive){listCadence.reset();leaderPushActive=leaderPush;leaderRevision=Long.MIN_VALUE;}
+                if(leaderPush){
+                    long revision=socket.partyRevision();
+                    if(revision!=leaderRevision){listCadence.reset();leaderRevision=revision;}
+                    interval=300;
+                    action="peek";
+                }
                 boolean push=interval>0 && !ownsRecruitment && !inParty && !membershipUncertain && socket!=null && socket.partyReady();
                 if(push){
                     refreshObserverLeases(socket);
@@ -581,8 +595,8 @@ public class PartyFinderManager
                     }
                     seenPartyRevision=revision;action="peek";
                 }else{if(seenPartyRevision!=Long.MIN_VALUE)listCadence.reset();seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;}
-                if (!listCadence.isDue(now, interval, ownsRecruitment, selectedWorld)) return;
-                listCadence.attempted(now, interval, ownsRecruitment, selectedWorld);
+                if (!listCadence.isDue(now, interval, ownsRecruitment && !leaderPush, selectedWorld)) return;
+                listCadence.attempted(now, interval, ownsRecruitment && !leaderPush, selectedWorld);
             }
             if (inParty && ("join".equals(action) || "create".equals(action)))
             {
