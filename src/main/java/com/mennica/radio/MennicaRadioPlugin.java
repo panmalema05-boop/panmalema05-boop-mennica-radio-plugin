@@ -117,6 +117,8 @@ public class MennicaRadioPlugin extends Plugin
     private volatile String lastTrackKey = null;
     private volatile boolean observedEmptyQueue = false;
     private final AtomicBoolean trackRequestInFlight = new AtomicBoolean(false);
+    // Scheduler-thread owned; only actual current-track attempts advance the cadence.
+    private long lastTrackRequestNanos = RadioTrackPolling.NEVER;
     private volatile String pairingToken = "";
     private volatile String radioPlayerNick = "";
     private volatile String lastReportedNick = "";
@@ -157,6 +159,8 @@ public class MennicaRadioPlugin extends Plugin
     {
         serviceHttp = MennicaNetwork.client(httpClient);
         running = true;
+        lastTrackRequestNanos = RadioTrackPolling.NEVER;
+        observedEmptyQueue = false;
         restoreRadioSettings();
         trackOverlay = new TrackOverlay();
         overlayManager.add(trackOverlay);
@@ -280,7 +284,7 @@ public class MennicaRadioPlugin extends Plugin
         mouseManager.registerMouseListener(overlayMouseListener);
     }
 
-    /** Register the existing radio jobs with their original intervals and initial delays. */
+    /** Keep other radio jobs unchanged; current-track uses a local adaptive cadence. */
     private void startRadioPolling()
     {
         scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -289,7 +293,7 @@ public class MennicaRadioPlugin extends Plugin
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollListenerCountIfEnabled, 5L,
             POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollCurrentTrackIfEnabled, 2L,
-            2L, TimeUnit.SECONDS));
+            1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollSkipStatusIfEnabled, 3L,
             2L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollDiscordAnnouncementsIfEnabled, 9L,
@@ -1409,14 +1413,9 @@ public class MennicaRadioPlugin extends Plugin
                 g.drawString(fittedTitle, padding, textY);
                 if (config.trackProgressOverlayEnabled())
                 {
-                    double duration = currentTrackDuration;
-                    double position = currentTrackPosition;
-                    if (currentTrackPlaying && currentTrackProgressUpdatedAt > 0L)
-                    {
-                        double elapsed = Math.max(0D, (System.currentTimeMillis() - currentTrackProgressUpdatedAt) / 1000D);
-                        position += Math.min(5D, elapsed);
-                    }
-                    float progress = duration > 0D ? (float) Math.max(0D, Math.min(1D, position / duration)) : 0F;
+                    float progress = RadioPlaybackProgress.fraction(currentTrackDuration,
+                        currentTrackPosition, currentTrackPlaying, currentTrackProgressUpdatedAt,
+                        System.currentTimeMillis());
                     int filledWidth = Math.round(textWidth * progress);
                     if (filledWidth > 0)
                     {
@@ -2005,6 +2004,7 @@ public class MennicaRadioPlugin extends Plugin
     {
         if (!running || !config.enabled())
         {
+            lastTrackRequestNanos = RadioTrackPolling.NEVER;
             lastTrackKey = null;
             observedEmptyQueue = false;
             currentTrackTitle = "";
@@ -2022,7 +2022,8 @@ public class MennicaRadioPlugin extends Plugin
             skipStatusTrackKey = null;
             return;
         }
-        if (trackRequestInFlight.get())
+        final long now = System.nanoTime();
+        if (trackRequestInFlight.get() || !RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue))
         {
             return;
         }
@@ -2038,6 +2039,7 @@ public class MennicaRadioPlugin extends Plugin
         {
             return;
         }
+        lastTrackRequestNanos = now;
 
         Request request = MennicaNetwork.request(this)
             .url(url)
