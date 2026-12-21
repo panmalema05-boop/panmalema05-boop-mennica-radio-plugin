@@ -43,6 +43,10 @@ public class AnnouncementBoardManager
     private volatile boolean sessionActive, autoHandled;
     private volatile long sessionEpoch, cofferRefreshAt;
     private volatile String cofferValue;
+    private volatile PluginNotificationSocket cofferSocket;
+    void setCofferSocket(PluginNotificationSocket socket){cofferSocket=socket;}
+    private boolean cofferPushActive;
+
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(AnnouncementBoardManager.class);
     private long skinRetry;
     private boolean showingList;
@@ -270,9 +274,19 @@ public class AnnouncementBoardManager
         if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null)return;
         long now = System.currentTimeMillis();
         if (!open && !loading && now >= retryAfter && shouldAutoOpen(autoHandled, config.announcementBoardDaily(), today(), settings.getConfiguration("mennica-radio", "announcementBoardLastDay")))load(false);
-        else if (open && !loading && now >= cofferRefreshAt)
+        else if (open && !loading)
         {
-            cofferRefreshAt = now+15000;
+            PluginNotificationSocket socket=cofferSocket;
+            boolean pushed=socket!=null && socket.cofferReady();
+            String value=socket==null?null:socket.cofferValue();
+            if(pushed && value!=null)cofferValue=value;
+            if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferRefreshAt=0;}
+            if(now>=cofferRefreshAt)refreshCoffer(now,pushed);
+        }
+    }
+    private void refreshCoffer(long now,boolean pushed)
+        {
+            cofferRefreshAt = now+(pushed?300000:15000);
             final long epoch = sessionEpoch;
             executor.execute(() ->
             {
@@ -288,7 +302,6 @@ public class AnnouncementBoardManager
                     LOG.debug("[Announcement board] Coffer refresh unavailable", e);
                 }
             });
-        }
     }
     private void resetOpen()
     {
