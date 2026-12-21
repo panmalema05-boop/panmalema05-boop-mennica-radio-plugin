@@ -211,6 +211,58 @@ final class BossWeekManager
             return;
         }
 
+        submitDirect(kill);
+    }
+
+    private synchronized void submitDirect(KillEvent kill)
+    {
+        if (!running || serviceHttp == null || pending.peekFirst() != kill) return;
+        JsonObject body = statusPayload(kill.token, kill.player);
+        body.addProperty("boss", kill.boss);
+        body.addProperty("kc", kill.kc);
+        body.addProperty("ts", kill.timestamp);
+        Request request = MennicaNetwork.request(this)
+            .url(MennicaNetwork.BASE + "/api/boss-week/kc-direct")
+            .post(RequestBody.create(JSON, gson.toJson(body))).build();
+        serviceHttp.newCall(request).enqueue(new okhttp3.Callback()
+        {
+            @Override public void onFailure(Call call, IOException exception)
+            {
+                diagnostic = "Zapis KC • blad polaczenia ze strona";
+                finish(kill);
+            }
+            @Override public void onResponse(Call call, Response response)
+            {
+                boolean fallback = false;
+                try (Response closed = response)
+                {
+                    int code = closed.code();
+                    fallback = code == 404 || code == 405 || code == 501;
+                    if (!fallback)
+                    {
+                        String detail = closed.body() == null ? "" : closed.body().string();
+                        if (!closed.isSuccessful()) diagnostic = "Zapis KC • " + rejection(code, detail);
+                        else
+                        {
+                            JsonObject result = gson.fromJson(detail, JsonObject.class);
+                            boolean credited = result != null && result.has("credited") && result.get("credited").getAsBoolean();
+                            diagnostic = kill.boss + (credited ? " • zaliczono +1" : " • serwer nie dodal punktu (credited=false)");
+                        }
+                    }
+                }
+                catch (IOException | RuntimeException exception)
+                {
+                    diagnostic = "Zapis KC • nie mozna odczytac odpowiedzi strony";
+                }
+                if (fallback && !call.isCanceled()) submitLegacy(kill);
+                else finish(kill);
+            }
+        });
+    }
+
+    private synchronized void submitLegacy(KillEvent kill)
+    {
+        if (!running || serviceHttp == null || pending.peekFirst() != kill) return;
         diagnostic = kill.boss + " • sprawdzam parowanie i runde";
         JsonObject session = statusPayload(kill.token, kill.player);
         Request request = MennicaNetwork.request(this)
