@@ -131,6 +131,7 @@ public class MennicaRadioPlugin extends Plugin
     private final AtomicBoolean pairRequestInFlight = new AtomicBoolean(false);
     private final AtomicBoolean pairStatusInFlight = new AtomicBoolean(false);
     private final AtomicBoolean browserStatusInFlight = new AtomicBoolean(false);
+    private final RadioPairingStatusCadence browserStatusCadence = new RadioPairingStatusCadence();
     private final AtomicBoolean skipRequestInFlight = new AtomicBoolean(false);
     private final AtomicBoolean skipStatusInFlight = new AtomicBoolean(false);
     private volatile int currentSkipVotes = 0;
@@ -160,6 +161,7 @@ public class MennicaRadioPlugin extends Plugin
         serviceHttp = MennicaNetwork.client(httpClient);
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
+        browserStatusCadence.reset();
         observedEmptyQueue = false;
         restoreRadioSettings();
         trackOverlay = new TrackOverlay();
@@ -284,7 +286,7 @@ public class MennicaRadioPlugin extends Plugin
         mouseManager.registerMouseListener(overlayMouseListener);
     }
 
-    /** Keep other radio jobs unchanged; current-track uses a local adaptive cadence. */
+    /** Current-track and paired-browser status have independent adaptive cadences. */
     private void startRadioPolling()
     {
         scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -299,7 +301,7 @@ public class MennicaRadioPlugin extends Plugin
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollDiscordAnnouncementsIfEnabled, 9L,
             POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairedBrowserStatus, 2L, 2L, TimeUnit.SECONDS));
+        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairedBrowserStatus, 2L, 1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRevocations, 1L, 5L, TimeUnit.SECONDS));
     }
 
@@ -1158,12 +1160,18 @@ public class MennicaRadioPlugin extends Plugin
     /** Refresh paired listener state and publish a changed game nickname. */
     private void pollPairedBrowserStatus()
     {
-        if (!running || !config.connectToWebsite() || pairingToken == null || pairingToken.isEmpty())
+        final String requestedToken = pairingToken;
+        if (!running || !config.connectToWebsite() || requestedToken == null || requestedToken.isEmpty())
         {
             pairedBrowserActive = false;
+            browserStatusCadence.reset();
             return;
         }
-        if (!browserStatusInFlight.compareAndSet(false, true))
+        final String requestedNick = radioPlayerNick;
+        final boolean fast = config.enabled() && !currentVideoId.isEmpty();
+        final long now = System.nanoTime();
+        if (!browserStatusCadence.isDue(now, requestedToken, requestedNick, fast)
+            || !browserStatusInFlight.compareAndSet(false, true))
         {
             return;
         }
@@ -1171,12 +1179,18 @@ public class MennicaRadioPlugin extends Plugin
         if (!base.startsWith("https://") || base.length() > 200)
         {
             pairedBrowserActive = false;
+            browserStatusCadence.reset();
             browserStatusInFlight.set(false);
             return;
         }
+        if (!running || !config.connectToWebsite() || !requestedToken.equals(pairingToken))
+        {
+            browserStatusCadence.reset();
+            browserStatusInFlight.set(false);
+            return;
+        }
+        browserStatusCadence.attempted(now, requestedToken, requestedNick, fast);
         JsonObject body = new JsonObject();
-        final String requestedToken = pairingToken;
-        final String requestedNick = radioPlayerNick;
         body.addProperty("token", requestedToken);
         if (!requestedNick.isEmpty() && (!requestedNick.equals(lastReportedNick) || !requestedToken.equals(lastReportedToken)))
         {
