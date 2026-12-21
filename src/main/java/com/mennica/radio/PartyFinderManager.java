@@ -570,6 +570,7 @@ public class PartyFinderManager
                 PluginNotificationSocket socket=partySocket;
                 boolean push=interval>0 && !ownsRecruitment && !inParty && !membershipUncertain && socket!=null && socket.partyReady();
                 if(push){
+                    refreshObserverLeases(socket);
                     long revision=socket.partyRevision();
                     boolean changed=revision!=seenPartyRevision || System.currentTimeMillis()>=observerExpiry;
                     if(changed)listCadence.reset();
@@ -623,6 +624,29 @@ public class PartyFinderManager
             if("peek".equals(action)){seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;}
             showStatus("Brak polaczenia z Party Finder");
         }
+    }
+    private void refreshObserverLeases(PluginNotificationSocket socket)
+    {
+        if(observerSnapshot==null)return;
+        java.util.Map<String,JsonObject> leases=socket.partyLeaseSnapshot();
+        JsonArray updated=new JsonArray();
+        boolean changed=false;
+        observerExpiry=Long.MAX_VALUE;
+        for(JsonElement e:observerSnapshot){
+            JsonObject p=e.getAsJsonObject();
+            JsonObject delta=leases.get(p.get("id").getAsString());
+            long expiry=p.get("expires").getAsLong();
+            if(delta!=null && delta.get("expires").getAsLong()>expiry){
+                JsonObject copy=new com.google.gson.JsonParser().parse(p.toString()).getAsJsonObject();
+                expiry=delta.get("expires").getAsLong();
+                copy.addProperty("expires",expiry);
+                copy.add("world",delta.get("world"));
+                changed=true;p=copy;
+            }
+            observerExpiry=Math.min(observerExpiry,expiry);
+            updated.add(p);
+        }
+        if(changed){observerSnapshot=updated;publish(updated);}
     }
     private static boolean hasParty(JsonArray parties)
     {
