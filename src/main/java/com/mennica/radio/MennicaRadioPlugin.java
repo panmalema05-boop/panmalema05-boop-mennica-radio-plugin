@@ -134,6 +134,8 @@ public class MennicaRadioPlugin extends Plugin
     private final RadioPairingStatusCadence browserStatusCadence = new RadioPairingStatusCadence();
     private final AtomicBoolean skipRequestInFlight = new AtomicBoolean(false);
     private final AtomicBoolean skipStatusInFlight = new AtomicBoolean(false);
+    private final RadioSkipStatusCadence skipStatusCadence = new RadioSkipStatusCadence();
+    private final java.util.concurrent.atomic.AtomicLong skipVoteGeneration = new java.util.concurrent.atomic.AtomicLong();
     private volatile int currentSkipVotes = 0;
     private volatile int currentSkipListeners = 0;
     private volatile boolean currentTrackSkipVoted = false;
@@ -162,6 +164,8 @@ public class MennicaRadioPlugin extends Plugin
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
+        skipStatusCadence.reset();
+        skipVoteGeneration.incrementAndGet();
         observedEmptyQueue = false;
         restoreRadioSettings();
         trackOverlay = new TrackOverlay();
@@ -297,7 +301,7 @@ public class MennicaRadioPlugin extends Plugin
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollCurrentTrackIfEnabled, 2L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollSkipStatusIfEnabled, 3L,
-            2L, TimeUnit.SECONDS));
+            1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollDiscordAnnouncementsIfEnabled, 9L,
             POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
@@ -1273,6 +1277,7 @@ public class MennicaRadioPlugin extends Plugin
             notifyUser("Invalid Mennica website URL.");
             return;
         }
+        skipVoteGeneration.incrementAndGet();
         JsonObject body = new JsonObject();
         body.addProperty("token", pairingToken);
         body.addProperty("videoId", currentVideoId);
@@ -1912,11 +1917,19 @@ public class MennicaRadioPlugin extends Plugin
     }
 
     /** Read vote counts for the current paired playback instance. */
+    private boolean skipStatusEligible()
+    {
+        return running && config.enabled() && config.connectToWebsite()
+            && pairingToken != null && !pairingToken.isEmpty()
+            && currentVideoId != null && !currentVideoId.isEmpty() && currentTrackStartedAt > 0L
+            && RadioSkipStatusCadence.needed(pairedBrowserActive, config.trackOverlaySkipEnabled(), config.skipCountEnabled());
+    }
+
     private void pollSkipStatusIfEnabled()
     {
-        if (!running || !config.enabled() || !config.connectToWebsite() || pairingToken == null || pairingToken.isEmpty()
-            || currentVideoId == null || currentVideoId.isEmpty() || currentTrackStartedAt <= 0L)
+        if (!skipStatusEligible())
         {
+            skipStatusCadence.reset();
             boolean hadSkipCount = currentSkipVotes != 0 || currentSkipListeners != 0;
             currentSkipVotes = 0;
             currentSkipListeners = 0;
@@ -1924,7 +1937,14 @@ public class MennicaRadioPlugin extends Plugin
             if (hadSkipCount) updateTrackAnnouncementClanChat();
             return;
         }
-        if (!skipStatusInFlight.compareAndSet(false, true))
+        final String requestedToken = pairingToken;
+        final String requestedVideoId = currentVideoId;
+        final long requestedStartedAt = currentTrackStartedAt;
+        final String requestedTrackKey = requestedVideoId + ":" + requestedStartedAt;
+        final long voteGeneration = skipVoteGeneration.get();
+        final long now = System.nanoTime();
+        if (skipRequestInFlight.get() || !skipStatusCadence.isDue(now, requestedToken, requestedTrackKey)
+            || !skipStatusInFlight.compareAndSet(false, true))
         {
             return;
         }
@@ -1934,11 +1954,19 @@ public class MennicaRadioPlugin extends Plugin
             skipStatusInFlight.set(false);
             return;
         }
-        final String requestedTrackKey = currentVideoId + ":" + currentTrackStartedAt;
+        if (!skipStatusEligible() || !requestedToken.equals(pairingToken)
+            || !requestedTrackKey.equals(currentVideoId + ":" + currentTrackStartedAt)
+            || skipRequestInFlight.get() || voteGeneration != skipVoteGeneration.get())
+        {
+            skipStatusCadence.reset();
+            skipStatusInFlight.set(false);
+            return;
+        }
+        skipStatusCadence.attempted(now, requestedToken, requestedTrackKey);
         JsonObject body = new JsonObject();
-        body.addProperty("token", pairingToken);
-        body.addProperty("videoId", currentVideoId);
-        body.addProperty("startedAt", currentTrackStartedAt);
+        body.addProperty("token", requestedToken);
+        body.addProperty("videoId", requestedVideoId);
+        body.addProperty("startedAt", requestedStartedAt);
         Request request = MennicaNetwork.request(this)
             .url(base + "/api/radio/plugin/skip-status")
             .header("Accept", "application/json")
@@ -1961,7 +1989,9 @@ public class MennicaRadioPlugin extends Plugin
                     if (!running || !config.enabled()) return;
                     if (!closeable.isSuccessful() || closeable.body() == null) return;
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
-                    if (payload == null || !requestedTrackKey.equals(currentVideoId + ":" + currentTrackStartedAt)) return;
+                    if (payload == null || !skipStatusEligible() || !requestedToken.equals(pairingToken)
+                        || !requestedTrackKey.equals(currentVideoId + ":" + currentTrackStartedAt)
+                        || voteGeneration != skipVoteGeneration.get() || skipRequestInFlight.get()) return;
                     if (!payload.has("active") || !payload.get("active").getAsBoolean())
                     {
                         boolean hadSkipCount = currentSkipVotes != 0 || currentSkipListeners != 0;
