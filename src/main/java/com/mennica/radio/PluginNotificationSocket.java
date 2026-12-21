@@ -12,7 +12,19 @@ final class PluginNotificationSocket
     private WebSocket socket;
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
-    private boolean partyReady;
+    private boolean partyReady, leaseReady, leaseAuthenticated;
+    private long leaseSentAt, leaseAckAt;
+    private boolean leasePending;
+    synchronized boolean leaseHealthy(long now){return ready && leaseReady && leaseAuthenticated && leaseAckAt!=0 && now-leaseAckAt<java.util.concurrent.TimeUnit.SECONDS.toNanos(15);}
+    synchronized void tickPartyLease(String token,int world,long now){
+        if(!ready||!leaseReady||socket==null)return;
+        if(leaseSentAt!=0 && now-leaseSentAt<TimeUnit.SECONDS.toNanos(10))return;
+        JsonObject m=new JsonObject();m.addProperty("version",1);
+        if(!leaseAuthenticated){m.addProperty("type","party-auth");m.addProperty("token",token);}
+        else{m.addProperty("type","party-renew");m.addProperty("world",world);leasePending=true;}
+        leaseSentAt=now;if(!socket.send(m.toString())){leaseAckAt=0;leasePending=false;}
+    }
+    private void resetLease(){leaseReady=false;leaseAuthenticated=false;leasePending=false;leaseSentAt=0;leaseAckAt=0;}
     private long partyRevision;
     synchronized boolean partyReady(){return ready && partyReady;}
     synchronized long partyRevision(){return partyRevision;}
@@ -32,7 +44,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;resetLease(); partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -90,8 +102,15 @@ final class PluginNotificationSocket
                 if(ts>=cofferUpdatedAt){cofferUpdatedAt=ts;cofferValue=value;}
                 return;
             }
+            if(leaseReady && m.size()==3 && ("party-auth-ack".equals(type)||"party-renew-ack".equals(type))){
+                boolean success=m.get("success").getAsBoolean();
+                if("party-auth-ack".equals(type))leaseAuthenticated=success;
+                else if(leasePending){leasePending=false;leaseAckAt=success?System.nanoTime():0;}
+                return;
+            }
             if(m.size()!=2)throw new IllegalArgumentException();
             if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
+            else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=true;
             else if("plugin-party-ready".equals(type) && ready){partyReady=true;partyRevision++;}
             else if("plugin-party-invalidated".equals(type) && ready && partyReady)partyRevision++;
             else if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
@@ -101,7 +120,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;resetLease();partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
