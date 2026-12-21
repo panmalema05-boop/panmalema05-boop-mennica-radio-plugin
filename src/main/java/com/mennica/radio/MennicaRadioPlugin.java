@@ -80,7 +80,6 @@ import net.runelite.client.util.Text;
 public class MennicaRadioPlugin extends Plugin
 {
     private static final Logger log = LoggerFactory.getLogger(MennicaRadioPlugin.class);
-    private static final long POLL_INTERVAL_SECONDS = 15L;
     private static final String CHAT_SENDER = "Radio Mennica";
     private static final String OPEN_WEBSITE_OPTION = "~Otworz strone Mennicy~";
     private static final String FIRST_LISTENER_WEBSITE_OPTION = "Otworz Mennice";
@@ -109,6 +108,9 @@ public class MennicaRadioPlugin extends Plugin
     private final java.util.List<java.util.concurrent.ScheduledFuture<?>> scheduledTasks = new java.util.ArrayList<>();
     private volatile boolean running;
     private final AtomicBoolean requestInFlight = new AtomicBoolean(false);
+    private final RadioEventPolling radioEventPolling = new RadioEventPolling(false);
+    private final RadioEventPolling listenerEventPolling = new RadioEventPolling(false);
+    private final RadioEventPolling discordEventPolling = new RadioEventPolling(true);
     private volatile long lastEventId = -1L;
     private volatile long lastListenerEventId = -1L;
     private final AtomicBoolean listenerRequestInFlight = new AtomicBoolean(false);
@@ -164,6 +166,9 @@ public class MennicaRadioPlugin extends Plugin
         running = true;
         lastTrackRequestNanos = RadioTrackPolling.NEVER;
         browserStatusCadence.reset();
+        radioEventPolling.reset();
+        listenerEventPolling.reset();
+        discordEventPolling.reset();
         skipStatusCadence.reset();
         skipVoteGeneration.incrementAndGet();
         observedEmptyQueue = false;
@@ -295,15 +300,15 @@ public class MennicaRadioPlugin extends Plugin
     {
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollIfEnabled, 3L,
-            POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
+            1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollListenerCountIfEnabled, 5L,
-            POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
+            1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollCurrentTrackIfEnabled, 2L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollSkipStatusIfEnabled, 3L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollDiscordAnnouncementsIfEnabled, 9L,
-            POLL_INTERVAL_SECONDS, TimeUnit.SECONDS));
+            1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairedBrowserStatus, 2L, 1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRevocations, 1L, 5L, TimeUnit.SECONDS));
@@ -1569,15 +1574,22 @@ public class MennicaRadioPlugin extends Plugin
             && RadioPollingDemand.privateOrClan(config.privateChatEnabled(), config.clanChatEnabled());
     }
 
+    private boolean radioTrafficActive()
+    {
+        return pairedBrowserActive || !currentVideoId.isEmpty();
+    }
+
     /** Consume new radio announcements using the event cursor. */
     private void pollIfEnabled()
     {
         if (!radioEventsNeeded())
         {
             lastEventId = -1L;
+            radioEventPolling.reset();
             return;
         }
-        if (requestInFlight.get()) return;
+        final long now = System.nanoTime();
+        if (requestInFlight.get() || !radioEventPolling.isDue(now, radioTrafficActive())) return;
 
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200)
@@ -1603,6 +1615,7 @@ public class MennicaRadioPlugin extends Plugin
             return;
         }
 
+        radioEventPolling.attempted(now);
         serviceHttp.newCall(request).enqueue(new Callback()
         {
             @Override
@@ -1636,6 +1649,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonArray events = payload.getAsJsonArray("events");
+                    final long before = lastEventId;
                     for (JsonElement element : events)
                     {
                         if (!element.isJsonObject())
@@ -1678,6 +1692,7 @@ public class MennicaRadioPlugin extends Plugin
                             }
                         });
                     }
+                    radioEventPolling.received(System.nanoTime(), lastEventId > before ? events.size() : 0);
                 }
                 catch (RuntimeException exception)
                 {
@@ -1698,12 +1713,11 @@ public class MennicaRadioPlugin extends Plugin
         {
             // Start from the current server cursor when the option is enabled again.
             lastListenerEventId = -1L;
+            listenerEventPolling.reset();
             return;
         }
-        if (listenerRequestInFlight.get())
-        {
-            return;
-        }
+        final long now = System.nanoTime();
+        if (listenerRequestInFlight.get() || !listenerEventPolling.isDue(now, radioTrafficActive())) return;
 
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200)
@@ -1731,6 +1745,7 @@ public class MennicaRadioPlugin extends Plugin
             return;
         }
 
+        listenerEventPolling.attempted(now);
         serviceHttp.newCall(request).enqueue(new Callback()
         {
             @Override
@@ -1764,6 +1779,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonArray events = payload.getAsJsonArray("events");
+                    final long before = lastListenerEventId;
                     for (JsonElement element : events)
                     {
                         if (!element.isJsonObject())
@@ -1811,6 +1827,7 @@ public class MennicaRadioPlugin extends Plugin
                             }
                         }
                     }
+                    listenerEventPolling.received(System.nanoTime(), lastListenerEventId > before ? events.size() : 0);
                 }
                 catch (RuntimeException exception)
                 {
@@ -1830,12 +1847,11 @@ public class MennicaRadioPlugin extends Plugin
         if (!discordEventsNeeded())
         {
             lastDiscordEventId = -1L;
+            discordEventPolling.reset();
             return;
         }
-        if (discordRequestInFlight.get())
-        {
-            return;
-        }
+        final long now = System.nanoTime();
+        if (discordRequestInFlight.get() || !discordEventPolling.isDue(now, radioTrafficActive())) return;
 
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200)
@@ -1863,6 +1879,7 @@ public class MennicaRadioPlugin extends Plugin
             return;
         }
 
+        discordEventPolling.attempted(now);
         serviceHttp.newCall(request).enqueue(new Callback()
         {
             @Override
@@ -1896,6 +1913,7 @@ public class MennicaRadioPlugin extends Plugin
                     }
 
                     JsonArray events = payload.getAsJsonArray("events");
+                    final long before = lastDiscordEventId;
                     for (JsonElement element : events)
                     {
                         if (!element.isJsonObject())
@@ -1928,6 +1946,7 @@ public class MennicaRadioPlugin extends Plugin
                             }
                         });
                     }
+                    discordEventPolling.received(System.nanoTime(), lastDiscordEventId > before ? events.size() : 0);
                 }
                 catch (RuntimeException exception)
                 {
