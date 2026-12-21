@@ -183,6 +183,11 @@ public class PartyFinderManager
     }
     private ScheduledExecutorService executor;
     private ScheduledFuture<?> pollTask;
+    private volatile PluginNotificationSocket partySocket;
+    private long seenPartyRevision=Long.MIN_VALUE;
+    private JsonArray observerSnapshot;
+    private long observerExpiry=Long.MAX_VALUE;
+    void setPartySocket(PluginNotificationSocket socket){partySocket=socket;}
     private final PartyFinderPolling listCadence = new PartyFinderPolling();
     private final java.util.concurrent.atomic.AtomicBoolean listQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile boolean panelShowing;
@@ -522,6 +527,7 @@ public class PartyFinderManager
     private void leaveSession()
     {
         listCadence.reset();
+        observerSnapshot=null;seenPartyRevision=Long.MIN_VALUE;observerExpiry=Long.MAX_VALUE;
         try
         {
             if (!mayHaveMembership && !membershipUncertain && !ownsRecruitment && !inParty) return;
@@ -557,10 +563,23 @@ public class PartyFinderManager
         {
             if ("list".equals(action))
             {
-                final int interval = PartyFinderPolling.intervalSeconds(
+                int interval = PartyFinderPolling.intervalSeconds(
                     panelShowing, ownsRecruitment || inParty || membershipUncertain,
                     config.partyFinderNotifications(), config.partyFinderReminderSeconds());
                 final long now = System.nanoTime();
+                PluginNotificationSocket socket=partySocket;
+                boolean push=interval>0 && !ownsRecruitment && !inParty && !membershipUncertain && socket!=null && socket.partyReady();
+                if(push){
+                    long revision=socket.partyRevision();
+                    boolean changed=revision!=seenPartyRevision || System.currentTimeMillis()>=observerExpiry;
+                    if(changed)listCadence.reset();
+                    interval=300;
+                    if(!listCadence.isDue(now,interval,false,0)){
+                        if(observerSnapshot!=null){final JsonArray cached=observerSnapshot;clientThread.invoke(()->{if(running && wasLoggedIn && config.partyFinderEnabled())announce(cached);});}
+                        return;
+                    }
+                    seenPartyRevision=revision;action="peek";
+                }else{if(seenPartyRevision!=Long.MIN_VALUE)listCadence.reset();seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;}
                 if (!listCadence.isDue(now, interval, ownsRecruitment, selectedWorld)) return;
                 listCadence.attempted(now, interval, ownsRecruitment, selectedWorld);
             }
@@ -575,6 +594,7 @@ public class PartyFinderManager
                 membershipUncertain = true;
             }
             ApiResult result = call(action, id, activity, capacity, name, token, selectedWorld);
+            if ("peek".equals(action) && !result.ok()) {seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;result=call("list",id,activity,capacity,name,token,selectedWorld);}
             if (!result.ok())
             {
                 showStatus(result.code == 409?"Druzyna pelna lub nalezysz juz do druzyny":"Blad API: "+result.code);
@@ -593,9 +613,14 @@ public class PartyFinderManager
                 ownsRecruitment = true;
                 break;
             }
+            if("peek".equals(action)){
+                observerSnapshot=parties;observerExpiry=Long.MAX_VALUE;
+                for(JsonElement e:parties){JsonElement expires=e.getAsJsonObject().get("expires");if(expires!=null&&!expires.isJsonNull())observerExpiry=Math.min(observerExpiry,expires.getAsLong());}
+            }
             publish(parties);
         } catch (Exception e)
         {
+            if("peek".equals(action)){seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;}
             showStatus("Brak polaczenia z Party Finder");
         }
     }
