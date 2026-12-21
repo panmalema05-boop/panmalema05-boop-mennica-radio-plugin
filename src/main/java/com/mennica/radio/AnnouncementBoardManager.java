@@ -46,6 +46,10 @@ public class AnnouncementBoardManager
     private volatile PluginNotificationSocket cofferSocket;
     void setCofferSocket(PluginNotificationSocket socket){cofferSocket=socket;}
     private boolean cofferPushActive;
+    private long cofferUpdatedAt=-1;
+    private void applyCoffer(PluginNotificationSocket.CofferSnapshot snapshot){
+        if(snapshot!=null && snapshot.updatedAt>=cofferUpdatedAt){cofferUpdatedAt=snapshot.updatedAt;cofferValue=snapshot.value;}
+    }
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(AnnouncementBoardManager.class);
     private long skinRetry;
@@ -91,6 +95,7 @@ public class AnnouncementBoardManager
         sessionEpoch++;
         cofferRefreshAt = 0;
         cofferValue = null;
+        cofferUpdatedAt = -1;
         retryAfter = 0;
         skin = new QuestJournalSkin(client);
         eventBus.register(this);
@@ -278,8 +283,7 @@ public class AnnouncementBoardManager
         {
             PluginNotificationSocket socket=cofferSocket;
             boolean pushed=socket!=null && socket.cofferReady();
-            String value=socket==null?null:socket.cofferValue();
-            if(pushed && value!=null)cofferValue=value;
+            if(pushed)applyCoffer(socket.cofferSnapshot());
             if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferRefreshAt=0;}
             if(now>=cofferRefreshAt)refreshCoffer(now,pushed);
         }
@@ -292,10 +296,10 @@ public class AnnouncementBoardManager
             {
                 try
                 {
-                    String value = fetchCoffer();
+                    PluginNotificationSocket.CofferSnapshot value = fetchCoffer();
                     clientThread.invoke(() ->
                     {
-                        if (running && sessionEpoch == epoch)cofferValue = value;
+                        if (running && sessionEpoch == epoch)applyCoffer(value);
                     });
                 } catch (Exception e)
                 {
@@ -321,7 +325,7 @@ public class AnnouncementBoardManager
         resetOpen();
     }
     /** Fetch the public balance without sending character information. */
-    private String fetchCoffer() throws Exception
+    private PluginNotificationSocket.CofferSnapshot fetchCoffer() throws Exception
     {
         try (Response response = serviceHttp.newCall(MennicaNetwork.request(this).url("https://miednica.site/api/clan-coffer").build()).execute())
         {
@@ -329,7 +333,8 @@ public class AnnouncementBoardManager
             JsonObject data = gson.fromJson(response.body().string(), JsonObject.class);
             JsonElement value = data == null?null:data.get("value");
             if (value == null)throw new java.io.IOException("Invalid coffer response");
-            return value.isJsonNull()?null:value.getAsString();
+            JsonElement ts=data.get("updated_at");
+            return new PluginNotificationSocket.CofferSnapshot(value.isJsonNull()?null:value.getAsString(),ts==null||ts.isJsonNull()?0:ts.getAsLong());
         }
     }
     /** Fetch calendar and coffer independently; apply only results for the current session. */
@@ -351,7 +356,7 @@ public class AnnouncementBoardManager
         final long epoch = sessionEpoch;
         executor.execute(() ->
         {
-            String fetchedCoffer = null;
+            PluginNotificationSocket.CofferSnapshot fetchedCoffer = null;
             boolean cofferOk = false, calendarOk = false;
             java.util.List<JsonObject> result = new ArrayList<>();
             try
@@ -377,14 +382,14 @@ public class AnnouncementBoardManager
                 LOG.debug("[Announcement board] Calendar unavailable", e);
             }
             final boolean gotCoffer = cofferOk, gotCalendar = calendarOk;
-            final String nextCoffer = fetchedCoffer;
+            final PluginNotificationSocket.CofferSnapshot nextCoffer = fetchedCoffer;
             clientThread.invoke(() ->
             {
                 loading = false;
                 if (!running || !config.announcementBoardEnabled() || sessionEpoch != epoch || client.getGameState() != GameState.LOGGED_IN)return;
                 if (gotCoffer)
                 {
-                    cofferValue = nextCoffer;
+                    applyCoffer(nextCoffer);
                     cofferRefreshAt = System.currentTimeMillis()+15000;
                 }
                 if (gotCalendar)
