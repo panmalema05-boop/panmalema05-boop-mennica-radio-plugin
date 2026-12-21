@@ -286,7 +286,7 @@ public class AnnouncementBoardManager
     }
     private void refreshCoffer(long now,boolean pushed)
         {
-            cofferRefreshAt = now+(pushed?300000:15000);
+            cofferRefreshAt = now+(pushed?900000:15000);
             final long epoch = sessionEpoch;
             executor.execute(() ->
             {
