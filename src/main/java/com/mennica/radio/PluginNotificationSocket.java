@@ -26,6 +26,9 @@ final class PluginNotificationSocket
     }
     private void resetLease(){leaseReady=false;leaseAuthenticated=false;leasePending=false;leaseSentAt=0;leaseAckAt=0;}
     private long partyRevision;
+    private final java.util.Map<String,JsonObject> partyLeases=new java.util.HashMap<>();
+    synchronized java.util.Map<String,JsonObject> partyLeaseSnapshot(){return new java.util.HashMap<>(partyLeases);}
+
     synchronized boolean partyReady(){return ready && partyReady;}
     synchronized long partyRevision(){return partyRevision;}
     private volatile String cofferValue;
@@ -44,7 +47,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;resetLease(); partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease(); partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -108,6 +111,14 @@ final class PluginNotificationSocket
                 else if(leasePending){leasePending=false;leaseAckAt=success?System.nanoTime():0;}
                 return;
             }
+            if("plugin-party-lease".equals(type)&&ready&&partyReady&&m.size()==5){
+                String id=m.get("id").getAsString();long expires=m.get("expires").getAsLong();
+                if(!id.matches("[a-fA-F0-9-]{36}")||expires<=0||!m.has("world"))throw new IllegalArgumentException();
+                partyLeases.entrySet().removeIf(e->e.getValue().get("expires").getAsLong()<System.currentTimeMillis()-60000);
+                JsonObject old=partyLeases.get(id);
+                if((old!=null||partyLeases.size()<256)&&(old==null||expires>=old.get("expires").getAsLong()))partyLeases.put(id,m);
+                return;
+            }
             if(m.size()!=2)throw new IllegalArgumentException();
             if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
             else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=true;
@@ -120,7 +131,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;resetLease();partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
