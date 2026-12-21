@@ -114,6 +114,14 @@ public class MennicaRadioPlugin extends Plugin
     private final RadioEventPolling combinedRadioPolling = new RadioEventPolling(false);
     private final RadioEventPolling combinedDiscordPolling = new RadioEventPolling(true);
     private volatile boolean legacyEventTransport;
+    private volatile int notificationFailures;
+    private volatile long notificationFailureAt;
+
+    private void notificationFailed()
+    {
+        notificationFailureAt = System.nanoTime();
+        notificationFailures = Math.min(4, notificationFailures + 1);
+    }
     private int combinedDemandMask;
     private final RadioEventPolling radioEventPolling = new RadioEventPolling(false);
     private final RadioEventPolling listenerEventPolling = new RadioEventPolling(false);
@@ -182,6 +190,7 @@ public class MennicaRadioPlugin extends Plugin
         notificationBatchSupported = false;
         combinedEventsInFlight.set(false);
         legacyEventTransport = false;
+        notificationFailures = 0;
         combinedDemandMask = 0;
         combinedRadioPolling.reset();
         combinedDiscordPolling.reset();
@@ -1872,6 +1881,8 @@ public class MennicaRadioPlugin extends Plugin
         if (!base.startsWith("https://") || base.length() > 200) { notificationSocket.stop(); return; }
         // Do not probe a native socket on old deployments lacking the R5b batch.
         if (notificationBatchSupported) notificationSocket.tick(serviceHttp, base, now);
+        final int failures = notificationFailures;
+        if (failures > 0 && now - notificationFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         final boolean pushed = notificationSocket.ready();
         if (pushed ? !notificationSocket.isDue(now, cadence.intervalSeconds(now, radioTrafficActive()) == 5)
                    : !cadence.isDue(now, radioTrafficActive())) return;
@@ -1890,7 +1901,8 @@ public class MennicaRadioPlugin extends Plugin
         {
             @Override public void onFailure(Call call, IOException exception)
             {
-                if (running) log.debug("Notification batch network failure; retrying on normal cadence", exception);
+                if (running) notificationFailed();
+                log.debug("Notification batch network failure; retrying with backoff", exception);
                 combinedEventsInFlight.set(false);
             }
             @Override public void onResponse(Call call, Response response) throws IOException
@@ -1902,6 +1914,7 @@ public class MennicaRadioPlugin extends Plugin
                     {
                         if (closeable.code() == 404 || closeable.code() == 405 || closeable.code() == 501)
                             legacyEventTransport = true;
+                        else notificationFailed();
                         return;
                     }
                     JsonObject payload = gson.fromJson(closeable.body().string(), JsonObject.class);
@@ -1915,10 +1928,12 @@ public class MennicaRadioPlugin extends Plugin
                     if ((requestedMask & 4) != 0 && discordEventsNeeded() && lastDiscordEventId == discordAfter)
                         n = Math.max(n, consumeDiscordEvents(streams.getAsJsonObject("discord")));
                     cadence.received(System.nanoTime(), n);
+                    notificationFailures = 0;
                 }
                 catch (RuntimeException | IOException exception)
                 {
-                    log.debug("Notification batch response failed; retrying on normal cadence", exception);
+                    if (running) notificationFailed();
+                    log.debug("Notification batch response failed; retrying with backoff", exception);
                 }
                 finally { combinedEventsInFlight.set(false); }
             }
