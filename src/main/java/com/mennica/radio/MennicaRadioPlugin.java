@@ -212,6 +212,7 @@ public class MennicaRadioPlugin extends Plugin
         bossWeekManager.start();
         clanRosterSync.start();
         partyFinderManager.start();
+        announcementBoardManager.setCofferSocket(notificationSocket);
         announcementBoardManager.start();
         clanChatFilterManager.start();
         registerTrackMouseListener();
