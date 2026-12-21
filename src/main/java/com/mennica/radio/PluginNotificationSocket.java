@@ -11,7 +11,11 @@ final class PluginNotificationSocket
     private final NotificationPushCadence cadence = new NotificationPushCadence();
     private WebSocket socket;
     private boolean ready, unsupported, cofferReady;
-    private boolean legacyProtocol;
+    private int protocolFallback;
+    private boolean partyReady;
+    private long partyRevision;
+    synchronized boolean partyReady(){return ready && partyReady;}
+    synchronized long partyRevision(){return partyRevision;}
     private volatile String cofferValue;
     private long cofferUpdatedAt;
     synchronized boolean cofferReady() { return ready && cofferReady; }
@@ -25,10 +29,10 @@ final class PluginNotificationSocket
 
     synchronized void reset() {
         stop();
-        unsupported=false; legacyProtocol=false; failures=0; retryAt=Long.MIN_VALUE;
+        unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -47,7 +51,7 @@ final class PluginNotificationSocket
         if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
         openedAt=now;
         try {
-            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(legacyProtocol?"":"?coffer=1")).build();
+            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0?"?coffer=1&party=1":protocolFallback==1?"?coffer=1":"")).build();
             OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
                 .pingInterval(0,TimeUnit.SECONDS).build();
@@ -64,7 +68,7 @@ final class PluginNotificationSocket
                     // Old API/static page or incompatible policy: just use HTTP for this session.
                     boolean unavailable=code==200 || (code>=400 && code<500 && code!=429);
                     synchronized (PluginNotificationSocket.this) {
-                        if(ws==socket && code==400 && !legacyProtocol){legacyProtocol=true;fail(ws,false,System.nanoTime());}
+                        if(ws==socket && code==400 && protocolFallback<2){protocolFallback++;fail(ws,false,System.nanoTime());}
                         else fail(ws,unavailable,System.nanoTime());
                     }
                 }
@@ -88,6 +92,8 @@ final class PluginNotificationSocket
             }
             if(m.size()!=2)throw new IllegalArgumentException();
             if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
+            else if("plugin-party-ready".equals(type) && ready){partyReady=true;partyRevision++;}
+            else if("plugin-party-invalidated".equals(type) && ready && partyReady)partyRevision++;
             else if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
             else if("plugin-events-invalidated".equals(type) && ready) cadence.invalidate();
             else throw new IllegalArgumentException();
@@ -95,7 +101,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
