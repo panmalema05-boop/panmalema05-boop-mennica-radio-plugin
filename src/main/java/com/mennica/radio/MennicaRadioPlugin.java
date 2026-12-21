@@ -1890,7 +1890,7 @@ public class MennicaRadioPlugin extends Plugin
         {
             @Override public void onFailure(Call call, IOException exception)
             {
-                if (running) legacyEventTransport = true;
+                if (running) log.debug("Notification batch network failure; retrying on normal cadence", exception);
                 combinedEventsInFlight.set(false);
             }
             @Override public void onResponse(Call call, Response response) throws IOException
@@ -1900,7 +1900,8 @@ public class MennicaRadioPlugin extends Plugin
                     if (!running) return;
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
-                        legacyEventTransport = true;
+                        if (closeable.code() == 404 || closeable.code() == 405 || closeable.code() == 501)
+                            legacyEventTransport = true;
                         return;
                     }
                     JsonObject payload = gson.fromJson(closeable.body().string(), JsonObject.class);
@@ -1917,8 +1918,7 @@ public class MennicaRadioPlugin extends Plugin
                 }
                 catch (RuntimeException | IOException exception)
                 {
-                    if (running) legacyEventTransport = true;
-                    log.debug("Notification batch unavailable; using legacy feeds", exception);
+                    log.debug("Notification batch response failed; retrying on normal cadence", exception);
                 }
                 finally { combinedEventsInFlight.set(false); }
             }
