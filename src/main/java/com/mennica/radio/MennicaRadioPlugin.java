@@ -1117,6 +1117,9 @@ public class MennicaRadioPlugin extends Plugin
     }
 
     /** Wait for confirmation of the exact pending request; persist only the matching token. */
+    private String lastPendingPairToken;
+    private long lastPendingPairAttemptNanos;
+
     private void pollPairingStatus()
     {
         String code = pendingPairCode;
@@ -1135,11 +1138,17 @@ public class MennicaRadioPlugin extends Plugin
         {
             return;
         }
+        final long now = System.nanoTime();
+        final long age = System.currentTimeMillis() - pendingPairStartedAt;
+        final long interval = TimeUnit.SECONDS.toNanos(age < 20000L ? 2 : age < 60000L ? 5 : 10);
+        if (expectedToken.equals(lastPendingPairToken) && now - lastPendingPairAttemptNanos < interval) return;
         HttpUrl url = HttpUrl.parse(base + "/api/radio/plugin/pair/status");
         if (url == null || !pairStatusInFlight.compareAndSet(false, true))
         {
             return;
         }
+        lastPendingPairToken = expectedToken;
+        lastPendingPairAttemptNanos = now;
         url = url.newBuilder().addQueryParameter("codeHash", sha256Hex(code)).build();
         Request request = MennicaNetwork.request(this).url(url).header("Accept", "application/json").get().build();
         serviceHttp.newCall(request).enqueue(new Callback()
