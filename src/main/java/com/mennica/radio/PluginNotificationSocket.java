@@ -121,8 +121,8 @@ final class PluginNotificationSocket
         if(unsupported)return;
         if(socket!=null) {
             if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){skipPending=false;skipConfirmedAt=0;}
-            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
-            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
+            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();resetSkip();}
+            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();resetSkip();}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
             return;
         }
@@ -161,7 +161,7 @@ final class PluginNotificationSocket
     private synchronized void receive(WebSocket ws,String raw) {
         if(ws!=socket)return;
         try {
-            if(raw.length()>(trackReady?4096:256))throw new IllegalArgumentException();
+            if(raw.length()>(sessionAllowed?4096:256))throw new IllegalArgumentException();
             JsonObject m=new JsonParser().parse(raw).getAsJsonObject();
             if(!m.get("version").getAsString().equals("1"))throw new IllegalArgumentException();
             String type=m.get("type").getAsString();
@@ -200,6 +200,8 @@ final class PluginNotificationSocket
                 if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("track")&&m.get("track").isJsonObject()){JsonObject candidate=m.getAsJsonObject("track");if(candidate.has("videoId")&&candidate.has("title")&&candidate.has("startedAt")&&candidate.has("playing")){trackState=candidate;trackEmpty=candidate.get("videoId").isJsonNull();trackConfirmedAt=trackSentAt;}else trackConfirmedAt=0;}else trackConfirmedAt=0;
                 return;
             }
+            // Ignore late replies to a timed-out optional request; never apply stale state.
+            if("plugin-track-state".equals(type)||"private-session-status".equals(type)||"plugin-skip-state".equals(type))return;
             if(m.size()!=2)throw new IllegalArgumentException();
             if("plugin-track-ready".equals(type)&&ready&&sessionAllowed&&protocolFallback==0)trackReady=true;
             else if("private-session-ready".equals(type)&&ready&&sessionAllowed)sessionReady=true;
