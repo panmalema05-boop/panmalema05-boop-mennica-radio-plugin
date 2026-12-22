@@ -1340,7 +1340,7 @@ public class MennicaRadioPlugin extends Plugin
                     if (skip) applySkipStatus(payload.getAsJsonObject("skip"), token, key, generation);
                     snapshotFailures = 0;
                 }
-                catch (RuntimeException exception)
+                catch (RuntimeException | IOException exception)
                 {
                     if (running && token.equals(pairingToken))
                     {
