@@ -337,7 +337,7 @@ public class MennicaRadioPlugin extends Plugin
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRadioSnapshot, 2L,
             1L, TimeUnit.SECONDS));
         scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollPairingStatus, 1L, 2L, TimeUnit.SECONDS));
-        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRevocations, 1L, 5L, TimeUnit.SECONDS));
+        scheduledTasks.add(scheduler.scheduleWithFixedDelay(this::pollRevocations, 4L, 5L, TimeUnit.SECONDS));
     }
 
     /** Stop producers first, remove UI/listeners, and cancel only this module's requests. */
