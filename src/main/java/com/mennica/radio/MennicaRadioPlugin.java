@@ -1542,6 +1542,10 @@ public class MennicaRadioPlugin extends Plugin
         }
     }
 
+    private volatile int legacyStatusFailures;
+    private volatile long legacyStatusFailureAt;
+    private String legacyStatusToken;
+
     private void pollPairedBrowserStatus()
     {
         final String requestedToken = pairingToken;
@@ -1549,6 +1553,8 @@ public class MennicaRadioPlugin extends Plugin
         {
             pairedBrowserActive = false;
             browserStatusCadence.reset();
+            legacyStatusFailures = 0;
+            legacyStatusToken = null;
             return;
         }
         final String requestedNick = radioPlayerNick;
@@ -1556,6 +1562,9 @@ public class MennicaRadioPlugin extends Plugin
         final long now = System.nanoTime();
         if (privateSessionHealthy(requestedToken, requestedNick, now)) return;
         if (!requestedToken.equals(pairingToken)) return;
+        if (!requestedToken.equals(legacyStatusToken)) { legacyStatusToken = requestedToken; legacyStatusFailures = 0; }
+        final int failures = legacyStatusFailures;
+        if (failures > 0 && now - legacyStatusFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         if (!browserStatusCadence.isDue(now, requestedToken, requestedNick, fast)
             || !browserStatusInFlight.compareAndSet(false, true))
         {
@@ -1592,7 +1601,7 @@ public class MennicaRadioPlugin extends Plugin
             @Override
             public void onFailure(Call call, IOException exception)
             {
-                if (requestedToken.equals(pairingToken)) pairedBrowserActive = false;
+                if (requestedToken.equals(pairingToken)) { pairedBrowserActive = false; legacyStatusFailureAt = System.nanoTime(); legacyStatusFailures = Math.min(4, legacyStatusFailures + 1); }
                 browserStatusInFlight.set(false);
                 log.debug("MENNICA Radio paired browser status request failed", exception);
             }
@@ -1606,14 +1615,17 @@ public class MennicaRadioPlugin extends Plugin
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
                         pairedBrowserActive = false;
+                        legacyStatusFailureAt = System.nanoTime();
+                        legacyStatusFailures = Math.min(4, legacyStatusFailures + 1);
                         return;
                     }
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
                     applyBrowserStatus(payload, requestedToken, requestedNick);
+                    legacyStatusFailures = 0;
                 }
                 catch (RuntimeException exception)
                 {
-                    if (requestedToken.equals(pairingToken)) pairedBrowserActive = false;
+                    if (requestedToken.equals(pairingToken)) { pairedBrowserActive = false; legacyStatusFailureAt = System.nanoTime(); legacyStatusFailures = Math.min(4, legacyStatusFailures + 1); }
                     log.debug("Invalid MENNICA Radio paired browser status response", exception);
                 }
                 finally
