@@ -12,6 +12,7 @@ final class PluginNotificationSocket
     private WebSocket socket;
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
+    private long optionalRecoveryAt;
     private boolean skipPending;
     private long skipSentAt, skipConfirmedAt, skipSessionRevision, skipGeneration;
     private String skipKey;
@@ -106,7 +107,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -120,9 +121,11 @@ final class PluginNotificationSocket
         if(socket!=null&&!base.equals(socketBase))reset();
         if(unsupported)return;
         if(socket!=null) {
+            // Reconnect only after a cooldown; replies have no request ID, so retrying on the same socket is unsafe.
+            if(optionalRecoveryAt!=0&&now-optionalRecoveryAt>=0){fail(socket,false,now);return;}
             if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){skipPending=false;skipConfirmedAt=0;}
-            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();resetSkip();}
-            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();resetSkip();}
+            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();resetSkip();scheduleOptionalRecovery(now);}
+            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();resetSkip();scheduleOptionalRecovery(now);}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
             return;
         }
@@ -217,9 +220,12 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
+    }
+    private void scheduleOptionalRecovery(long now){
+        if(optionalRecoveryAt==0)optionalRecoveryAt=now+TimeUnit.SECONDS.toNanos(300+java.util.concurrent.ThreadLocalRandom.current().nextInt(0,31));
     }
     private void scheduleRetry(long now) {
         failures=Math.min(4, failures+1);
