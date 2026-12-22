@@ -18,6 +18,10 @@ final class PluginNotificationSocket
     synchronized boolean leaseHealthy(long now){return ready && leaseReady && leaseAuthenticated && leaseAckAt!=0 && now-leaseAckAt<java.util.concurrent.TimeUnit.SECONDS.toNanos(15);}
     synchronized void tickPartyLease(String token,int world,long now){
         if(!ready||!leaseReady||socket==null)return;
+        if(leasePending){
+            if(now-leaseSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);}
+            return;
+        }
         if(leaseSentAt!=0 && now-leaseSentAt<TimeUnit.SECONDS.toNanos(10))return;
         JsonObject m=new JsonObject();m.addProperty("version",1);
         if(!leaseAuthenticated){m.addProperty("type","party-auth");m.addProperty("token",token);}
@@ -108,7 +112,7 @@ final class PluginNotificationSocket
             if(leaseReady && m.size()==3 && ("party-auth-ack".equals(type)||"party-renew-ack".equals(type))){
                 boolean success=m.get("success").getAsBoolean();
                 if("party-auth-ack".equals(type))leaseAuthenticated=success;
-                else if(leasePending){leasePending=false;leaseAckAt=success?System.nanoTime():0;}
+                else if(leasePending){leasePending=false;leaseAckAt=success?leaseSentAt:0;}
                 return;
             }
             if("plugin-party-lease".equals(type)&&ready&&partyReady&&m.size()==5){
