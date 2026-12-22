@@ -1293,6 +1293,7 @@ public class MennicaRadioPlugin extends Plugin
         final boolean privateHealthy = privateSessionHealthy(token, nick, now);
         if (!token.equals(pairingToken)) return;
         final boolean realtimeTrack = realtimeTrackHealthy(now);
+        final boolean trackReplyPending = "https://miednica.site".equals(MennicaNetwork.serverBase(config.serverUrl())) && notificationSocket.trackReplyPending(now);
         final String video = currentVideoId;
         final long started = currentTrackStartedAt;
         final String key = video + ":" + started;
@@ -1307,7 +1308,7 @@ public class MennicaRadioPlugin extends Plugin
         if (!skipWanted) pollSkipStatusIfEnabled();
         final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, trackWanted, !currentVideoId.isEmpty());
         final boolean statusDue = !privateHealthy && browserStatusCadence.isDue(now, token, nick, fast);
-        final boolean trackDue = !realtimeTrack && trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
+        final boolean trackDue = !realtimeTrack && !trackReplyPending && trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
         final boolean realtimeSkip = skipWanted && realtimeSkipHealthy(token, video, started, generation, now);
         final boolean skipDue = !realtimeSkip && skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
         if (!statusDue && !trackDue && !skipDue) return;
@@ -1315,7 +1316,7 @@ public class MennicaRadioPlugin extends Plugin
         if (failures > 0 && now - snapshotFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         // A fast status, known-track and SKIP read share the same 5-second window.
         final boolean status = statusDue || (!privateHealthy && fast && (trackDue || skipDue));
-        final boolean track = trackDue || (!realtimeTrack && trackWanted && !observedEmptyQueue && (statusDue || skipDue));
+        final boolean track = trackDue || (!realtimeTrack && !trackReplyPending && trackWanted && !observedEmptyQueue && (statusDue || skipDue));
         final boolean skip = !realtimeSkip && skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200 || !token.equals(pairingToken)) return;
