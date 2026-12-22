@@ -14,6 +14,17 @@ final class PluginNotificationSocket
     private int protocolFallback;
     private boolean sessionReady;
     private long sessionRevision;
+    private long sessionSentAt;
+    private boolean sessionPending;
+    private JsonObject sessionStatus;
+    synchronized boolean requestSession(String token,long now){
+        if(!sessionReady()||socket==null||sessionPending||token==null||!token.matches("[A-Za-z0-9_-]{40,60}"))return false;
+        if(sessionSentAt!=0&&now-sessionSentAt<TimeUnit.SECONDS.toNanos(6))return false;
+        JsonObject m=new JsonObject();m.addProperty("version",1);m.addProperty("type","private-session-auth");m.addProperty("token",token);
+        sessionStatus=null;sessionSentAt=now;sessionPending=socket.send(m.toString());return sessionPending;
+    }
+    synchronized JsonObject takeSessionStatus(){JsonObject result=sessionStatus;sessionStatus=null;return result;}
+    private void resetSession(){sessionReady=false;sessionRevision++;sessionPending=false;sessionSentAt=0;sessionStatus=null;}
     synchronized boolean sessionReady(){return ready&&sessionReady;}
     synchronized long sessionRevision(){return sessionRevision;}
     private boolean partyReady, leaseReady, leaseAuthenticated;
@@ -68,6 +79,7 @@ final class PluginNotificationSocket
     {
         if(unsupported)return;
         if(socket!=null) {
+            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
             return;
         }
@@ -125,6 +137,11 @@ final class PluginNotificationSocket
                 partyLeases.entrySet().removeIf(e->e.getValue().get("expires").getAsLong()<System.currentTimeMillis()-60000);
                 JsonObject old=partyLeases.get(id);
                 if((old!=null||partyLeases.size()<256)&&(old==null||expires>=old.get("expires").getAsLong()))partyLeases.put(id,m);
+                return;
+            }
+            if("private-session-status".equals(type)&&sessionReady()&&sessionPending){
+                sessionPending=false;
+                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("paired")&&m.has("active"))sessionStatus=m;
                 return;
             }
             if(m.size()!=2)throw new IllegalArgumentException();
