@@ -12,6 +12,10 @@ final class PluginNotificationSocket
     private WebSocket socket;
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
+    private boolean sessionReady;
+    private long sessionRevision;
+    synchronized boolean sessionReady(){return ready&&sessionReady;}
+    synchronized long sessionRevision(){return sessionRevision;}
     private boolean partyReady, leaseReady, leaseAuthenticated;
     private long leaseSentAt, leaseAckAt;
     private boolean leasePending;
@@ -51,7 +55,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease(); partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();sessionReady=false;sessionRevision++; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -70,7 +74,7 @@ final class PluginNotificationSocket
         if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
         openedAt=now;
         try {
-            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0?"?coffer=1&party=1&lease=1":protocolFallback==1?"?coffer=1&party=1":protocolFallback==2?"?coffer=1":"")).build();
+            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0&&"https://miednica.site".equals(base)?"?coffer=1&party=1&lease=1&session=1":protocolFallback<=1?"?coffer=1&party=1&lease=1":protocolFallback==2?"?coffer=1&party=1":protocolFallback==3?"?coffer=1":"")).build();
             OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
                 .pingInterval(0,TimeUnit.SECONDS).build();
@@ -87,7 +91,7 @@ final class PluginNotificationSocket
                     // Old API/static page or incompatible policy: just use HTTP for this session.
                     boolean unavailable=code==200 || (code>=400 && code<500 && code!=429);
                     synchronized (PluginNotificationSocket.this) {
-                        if(ws==socket && code==400 && protocolFallback<3){protocolFallback++;fail(ws,false,System.nanoTime());}
+                        if(ws==socket && code==400 && protocolFallback<4){protocolFallback++;fail(ws,false,System.nanoTime());}
                         else fail(ws,unavailable,System.nanoTime());
                     }
                 }
@@ -124,7 +128,9 @@ final class PluginNotificationSocket
                 return;
             }
             if(m.size()!=2)throw new IllegalArgumentException();
-            if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
+            if("private-session-ready".equals(type)&&ready)sessionReady=true;
+            else if("private-session-invalidated".equals(type)&&ready&&sessionReady)sessionRevision++;
+            else if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
             else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=true;
             else if("plugin-party-ready".equals(type) && ready){partyReady=true;partyRevision++;}
             else if("plugin-party-invalidated".equals(type) && ready && partyReady)partyRevision++;
@@ -135,7 +141,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();sessionReady=false;sessionRevision++;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
