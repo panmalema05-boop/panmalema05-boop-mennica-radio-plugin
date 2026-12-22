@@ -283,8 +283,9 @@ public class AnnouncementBoardManager
         {
             PluginNotificationSocket socket=cofferSocket;
             boolean pushed=socket!=null && socket.cofferReady();
-            if(pushed)applyCoffer(socket.cofferSnapshot());
-            if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferRefreshAt=0;}
+            PluginNotificationSocket.CofferSnapshot snapshot=pushed?socket.cofferSnapshot():null;
+            if(pushed)applyCoffer(snapshot);
+            if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferRefreshAt=pushed&&snapshot!=null?now+900000:0;}
             if(now>=cofferRefreshAt)refreshCoffer(now,pushed);
         }
     }
