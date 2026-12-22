@@ -70,12 +70,12 @@ final class PluginNotificationSocket
     synchronized long sessionRevision(){return sessionRevision;}
     private boolean partyReady, leaseReady, leaseAuthenticated;
     private long leaseSentAt, leaseAckAt;
-    private boolean leasePending;
+    private boolean leasePending, leaseSuspended;
     synchronized boolean leaseHealthy(long now){return ready && leaseReady && leaseAuthenticated && leaseAckAt!=0 && now-leaseAckAt<java.util.concurrent.TimeUnit.SECONDS.toNanos(15);}
     synchronized void tickPartyLease(String token,int world,long now){
-        if(!ready||!leaseReady||socket==null)return;
+        if(leaseSuspended||!ready||!leaseReady||socket==null)return;
         if(leasePending){
-            if(now-leaseSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);}
+            if(now-leaseSentAt>=TimeUnit.SECONDS.toNanos(10)){resetLease();leaseSuspended=true;scheduleOptionalRecovery(now);}
             return;
         }
         if(leaseSentAt!=0 && now-leaseSentAt<TimeUnit.SECONDS.toNanos(10))return;
@@ -107,7 +107,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; skipSuspended=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; skipSuspended=false; leaseSuspended=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -174,6 +174,7 @@ final class PluginNotificationSocket
                 if(ts>=cofferUpdatedAt){cofferUpdatedAt=ts;cofferValue=value;}
                 return;
             }
+            if(leaseSuspended && m.size()==3 && ("party-auth-ack".equals(type)||"party-renew-ack".equals(type)))return;
             if(leaseReady && m.size()==3 && ("party-auth-ack".equals(type)||"party-renew-ack".equals(type))){
                 boolean success=m.get("success").getAsBoolean();
                 if("party-auth-ack".equals(type))leaseAuthenticated=success;
@@ -210,7 +211,7 @@ final class PluginNotificationSocket
             else if("private-session-ready".equals(type)&&ready&&sessionAllowed)sessionReady=true;
             else if("private-session-invalidated".equals(type)&&ready&&sessionReady)sessionRevision++;
             else if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
-            else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=true;
+            else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=!leaseSuspended;
             else if("plugin-party-ready".equals(type) && ready){partyReady=true;partyRevision++;}
             else if("plugin-party-invalidated".equals(type) && ready && partyReady)partyRevision++;
             else if("plugin-events-ready".equals(type)) {ready=true;failures=0;cadence.reset();}
@@ -220,7 +221,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;skipSuspended=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;skipSuspended=false;leaseSuspended=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
