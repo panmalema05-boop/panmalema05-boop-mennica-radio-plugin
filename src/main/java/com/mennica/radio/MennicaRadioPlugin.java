@@ -1253,11 +1253,13 @@ public class MennicaRadioPlugin extends Plugin
         if (browserStatusInFlight.get() || trackRequestInFlight.get() || skipStatusInFlight.get()) return;
         final String token = pairingToken;
         final String nick = radioPlayerNick;
+        final long now = System.nanoTime();
+        final boolean privateHealthy = privateSessionHealthy(token, nick, now);
+        if (!token.equals(pairingToken)) return;
         final String video = currentVideoId;
         final long started = currentTrackStartedAt;
         final String key = video + ":" + started;
         final long generation = skipVoteGeneration.get();
-        final long now = System.nanoTime();
         final boolean trackWanted = currentTrackNeeded();
         if (!trackWanted)
         {
@@ -1267,8 +1269,6 @@ public class MennicaRadioPlugin extends Plugin
         final boolean skipWanted = skipStatusEligible();
         if (!skipWanted) pollSkipStatusIfEnabled();
         final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, trackWanted, !currentVideoId.isEmpty());
-        final boolean privateHealthy = privateSessionHealthy(token, nick, now);
-        if (!token.equals(pairingToken)) return;
         final boolean statusDue = !privateHealthy && browserStatusCadence.isDue(now, token, nick, fast);
         final boolean trackDue = trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
         final boolean skipDue = skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
@@ -1340,7 +1340,7 @@ public class MennicaRadioPlugin extends Plugin
                     if (skip) applySkipStatus(payload.getAsJsonObject("skip"), token, key, generation);
                     snapshotFailures = 0;
                 }
-                catch (RuntimeException | IOException exception)
+                catch (RuntimeException exception)
                 {
                     if (running && token.equals(pairingToken))
                     {
