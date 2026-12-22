@@ -12,6 +12,26 @@ final class PluginNotificationSocket
     private WebSocket socket;
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
+    private boolean skipPending;
+    private long skipSentAt, skipConfirmedAt, skipSessionRevision, skipGeneration;
+    private String skipKey;
+    private JsonObject skipState;
+    synchronized boolean skipHealthy(String key,long generation,long now){
+        return ready&&trackReady&&sessionReady()&&key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision&&skipConfirmedAt!=0&&now-skipConfirmedAt<TimeUnit.SECONDS.toNanos(10);
+    }
+    synchronized JsonObject takeSkipState(String key,long generation){
+        JsonObject result=skipState;skipState=null;
+        return key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision?result:null;
+    }
+    synchronized void requestSkip(String video,long started,long generation,long now){
+        if(!ready||!trackReady||!sessionReady()||sessionConfirmedAt==0||sessionRequestRevision!=sessionRevision||socket==null||skipPending||(skipSentAt!=0&&now-skipSentAt<TimeUnit.SECONDS.toNanos(5)))return;
+        String key=video+":"+started;
+        if(!key.equals(skipKey)||generation!=skipGeneration||skipSessionRevision!=sessionRevision)skipConfirmedAt=0;
+        skipKey=key;skipGeneration=generation;skipSessionRevision=sessionRevision;skipSentAt=now;skipState=null;
+        JsonObject m=new JsonObject();m.addProperty("version",1);m.addProperty("type","plugin-skip-read");m.addProperty("videoId",video);m.addProperty("startedAt",started);
+        skipPending=socket.send(m.toString());
+    }
+    private void resetSkip(){skipPending=false;skipSentAt=0;skipConfirmedAt=0;skipKey=null;skipState=null;}
     private boolean trackReady, trackPending;
     private long trackSentAt, trackConfirmedAt;
     private JsonObject trackState;
@@ -85,7 +105,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();sessionAllowed=false;socketBase=null; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -99,6 +119,7 @@ final class PluginNotificationSocket
         if(socket!=null&&!base.equals(socketBase))reset();
         if(unsupported)return;
         if(socket!=null) {
+            if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){skipPending=false;skipConfirmedAt=0;}
             if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
             if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
@@ -168,6 +189,11 @@ final class PluginNotificationSocket
                 if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("paired")&&m.has("active")&&sessionRequestRevision==sessionRevision){sessionStatus=m;sessionConfirmedAt=sessionSentAt;}else sessionConfirmedAt=0;
                 return;
             }
+            if("plugin-skip-state".equals(type)&&ready&&trackReady&&skipPending){
+                skipPending=false;
+                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("status")&&m.get("status").isJsonObject()&&m.has("videoId")&&m.has("startedAt")&&(m.get("videoId").getAsString()+":"+m.get("startedAt").getAsLong()).equals(skipKey)&&sessionRevision==skipSessionRevision){skipState=m.getAsJsonObject("status");skipConfirmedAt=skipSentAt;}else skipConfirmedAt=0;
+                return;
+            }
             if("plugin-track-state".equals(type)&&ready&&trackReady&&trackPending){
                 trackPending=false;
                 if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("track")&&m.get("track").isJsonObject()){trackState=m.getAsJsonObject("track");trackConfirmedAt=trackSentAt;}else trackConfirmedAt=0;
@@ -188,7 +214,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();sessionAllowed=false;socketBase=null;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
