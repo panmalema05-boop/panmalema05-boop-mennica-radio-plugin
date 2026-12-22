@@ -34,14 +34,15 @@ final class PluginNotificationSocket
     private void resetSkip(){skipPending=false;skipSentAt=0;skipConfirmedAt=0;skipKey=null;skipState=null;}
     private boolean trackReady, trackPending;
     private long trackSentAt, trackConfirmedAt;
+    private boolean trackEmpty;
     private JsonObject trackState;
-    synchronized boolean trackHealthy(long now){return ready&&trackReady&&trackConfirmedAt!=0&&now-trackConfirmedAt<TimeUnit.SECONDS.toNanos(10);}
+    synchronized boolean trackHealthy(long now){return ready&&trackReady&&trackConfirmedAt!=0&&now-trackConfirmedAt<TimeUnit.SECONDS.toNanos(trackEmpty?25:10);}
     synchronized JsonObject takeTrackState(){JsonObject result=trackState;trackState=null;return result;}
     synchronized void requestTrack(long now){
-        if(!ready||!trackReady||socket==null||trackPending||(trackSentAt!=0&&now-trackSentAt<TimeUnit.SECONDS.toNanos(5)))return;
+        if(!ready||!trackReady||socket==null||trackPending||(trackSentAt!=0&&now-trackSentAt<TimeUnit.SECONDS.toNanos(trackEmpty?15:5)))return;
         trackSentAt=now;trackPending=socket.send("{\"version\":1,\"type\":\"plugin-track-read\"}");
     }
-    private void resetTrack(){trackReady=false;trackPending=false;trackSentAt=0;trackConfirmedAt=0;trackState=null;}
+    private void resetTrack(){trackReady=false;trackPending=false;trackSentAt=0;trackConfirmedAt=0;trackState=null;trackEmpty=false;}
     private boolean sessionReady;
     private boolean sessionAllowed;
     private String socketBase;
@@ -196,7 +197,7 @@ final class PluginNotificationSocket
             }
             if("plugin-track-state".equals(type)&&ready&&trackReady&&trackPending){
                 trackPending=false;
-                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("track")&&m.get("track").isJsonObject()){trackState=m.getAsJsonObject("track");trackConfirmedAt=trackSentAt;}else trackConfirmedAt=0;
+                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("track")&&m.get("track").isJsonObject()){JsonObject candidate=m.getAsJsonObject("track");if(candidate.has("videoId")&&candidate.has("title")&&candidate.has("startedAt")&&candidate.has("playing")){trackState=candidate;trackEmpty=candidate.get("videoId").isJsonNull();trackConfirmedAt=trackSentAt;}else trackConfirmedAt=0;}else trackConfirmedAt=0;
                 return;
             }
             if(m.size()!=2)throw new IllegalArgumentException();
