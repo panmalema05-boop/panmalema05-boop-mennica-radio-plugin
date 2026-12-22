@@ -941,24 +941,37 @@ public class MennicaRadioPlugin extends Plugin
     }
 
     /** Retry the first queued token without requiring an active radio pairing. */
+    private String lastRevocationToken;
+    private long lastRevocationAttempt;
+    private volatile int revocationFailures;
+
     private void pollRevocations()
     {
         if (!running || !revokeInFlight.compareAndSet(false,true)) return;
         String token = config.revocationTokens().split(",")[0];
         if (!token.matches("[A-Za-z0-9_-]{40,60}")) { revokeInFlight.set(false); return; }
+        final long now = System.nanoTime();
+        if (!token.equals(lastRevocationToken)) revocationFailures = 0;
+        else if (revocationFailures > 0 && now - lastRevocationAttempt <
+            TimeUnit.SECONDS.toNanos(Math.min(300L, 5L << Math.min(6, revocationFailures)))) {
+            revokeInFlight.set(false); return;
+        }
+        lastRevocationToken = token;
+        lastRevocationAttempt = now;
         JsonObject body = new JsonObject();
         body.addProperty("token",token);
         Request request = MennicaNetwork.request(this).url(MennicaNetwork.BASE+"/api/radio/plugin/pair/revoke")
             .post(RequestBody.create(MediaType.parse("application/json"),gson.toJson(body))).build();
         serviceHttp.newCall(request).enqueue(new Callback()
         {
-            @Override public void onFailure(Call call,IOException exception) { revokeInFlight.set(false); }
+            @Override public void onFailure(Call call,IOException exception) { revocationFailures = Math.min(6, revocationFailures + 1); revokeInFlight.set(false); }
             @Override public void onResponse(Call call,Response response) throws IOException
             {
                 try (Response closeable=response)
                 {
                     if (closeable.isSuccessful())
                     {
+                        revocationFailures = 0;
                         synchronized (MennicaRadioPlugin.this)
                         {
                             java.util.Set<String> tokens = new java.util.LinkedHashSet<>(java.util.Arrays.asList(config.revocationTokens().split(",")));
@@ -967,6 +980,7 @@ public class MennicaRadioPlugin extends Plugin
                             configManager.setConfiguration("mennica-radio","revocationTokens",String.join(",",tokens));
                         }
                     }
+                    else revocationFailures = Math.min(6, revocationFailures + 1);
                 }
                 finally { revokeInFlight.set(false); }
             }
