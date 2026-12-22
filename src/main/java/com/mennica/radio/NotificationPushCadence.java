@@ -9,7 +9,7 @@ final class NotificationPushCadence
     synchronized void invalidate() { dirty = true; }
     synchronized void reset() { last = Long.MIN_VALUE; dirty = true; }
     synchronized boolean isDue(long now, boolean backlog) {
-        return last == Long.MIN_VALUE || now-last >= TimeUnit.SECONDS.toNanos(dirty || backlog ? 5 : 60);
+        return last == Long.MIN_VALUE || now-last >= TimeUnit.SECONDS.toNanos(dirty || backlog ? 5 : 120);
     }
     synchronized void attempted(long now) { last=now; dirty=false; }
 }
