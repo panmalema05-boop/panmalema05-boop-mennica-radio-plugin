@@ -37,6 +37,7 @@ final class PluginNotificationSocket
     private long trackSentAt, trackConfirmedAt;
     private boolean trackEmpty;
     private JsonObject trackState;
+    synchronized boolean trackReplyPending(long now){return ready&&trackReady&&trackPending&&now-trackSentAt<TimeUnit.SECONDS.toNanos(2);}
     synchronized boolean trackHealthy(long now){return ready&&trackReady&&trackConfirmedAt!=0&&now-trackConfirmedAt<TimeUnit.SECONDS.toNanos(trackEmpty?25:10);}
     synchronized JsonObject takeTrackState(){JsonObject result=trackState;trackState=null;return result;}
     synchronized void requestTrack(long now){
