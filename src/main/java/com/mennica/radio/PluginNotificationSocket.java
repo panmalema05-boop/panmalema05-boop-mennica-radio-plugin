@@ -70,7 +70,7 @@ final class PluginNotificationSocket
         if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
         openedAt=now;
         try {
-            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0?"?coffer=1&party=1":protocolFallback==1?"?coffer=1":"")).build();
+            Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0?"?coffer=1&party=1&lease=1":protocolFallback==1?"?coffer=1&party=1":protocolFallback==2?"?coffer=1":"")).build();
             OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
                 .pingInterval(0,TimeUnit.SECONDS).build();
@@ -87,7 +87,7 @@ final class PluginNotificationSocket
                     // Old API/static page or incompatible policy: just use HTTP for this session.
                     boolean unavailable=code==200 || (code>=400 && code<500 && code!=429);
                     synchronized (PluginNotificationSocket.this) {
-                        if(ws==socket && code==400 && protocolFallback<2){protocolFallback++;fail(ws,false,System.nanoTime());}
+                        if(ws==socket && code==400 && protocolFallback<3){protocolFallback++;fail(ws,false,System.nanoTime());}
                         else fail(ws,unavailable,System.nanoTime());
                     }
                 }
