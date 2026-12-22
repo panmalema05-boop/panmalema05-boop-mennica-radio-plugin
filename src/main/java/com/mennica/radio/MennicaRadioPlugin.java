@@ -1307,17 +1307,19 @@ public class MennicaRadioPlugin extends Plugin
         final boolean skipWanted = skipStatusEligible();
         if (!skipWanted) pollSkipStatusIfEnabled();
         final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, trackWanted, !currentVideoId.isEmpty());
-        final boolean statusDue = !privateHealthy && browserStatusCadence.isDue(now, token, nick, fast);
+        final boolean sessionReplyPending = "https://miednica.site".equals(MennicaNetwork.serverBase(config.serverUrl())) && notificationSocket.sessionReplyPending(token, now);
+        final boolean statusDue = !privateHealthy && !sessionReplyPending && browserStatusCadence.isDue(now, token, nick, fast);
         final boolean trackDue = !realtimeTrack && !trackReplyPending && trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
         final boolean realtimeSkip = skipWanted && realtimeSkipHealthy(token, video, started, generation, now);
-        final boolean skipDue = !realtimeSkip && skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
+        final boolean skipReplyPending = "https://miednica.site".equals(MennicaNetwork.serverBase(config.serverUrl())) && notificationSocket.skipReplyPending(key, generation, now);
+        final boolean skipDue = !realtimeSkip && !skipReplyPending && skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
         if (!statusDue && !trackDue && !skipDue) return;
         final int failures = snapshotFailures;
         if (failures > 0 && now - snapshotFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         // A fast status, known-track and SKIP read share the same 5-second window.
-        final boolean status = statusDue || (!privateHealthy && fast && (trackDue || skipDue));
+        final boolean status = statusDue || (!privateHealthy && !sessionReplyPending && fast && (trackDue || skipDue));
         final boolean track = trackDue || (!realtimeTrack && !trackReplyPending && trackWanted && !observedEmptyQueue && (statusDue || skipDue));
-        final boolean skip = !realtimeSkip && skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
+        final boolean skip = !realtimeSkip && !skipReplyPending && skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200 || !token.equals(pairingToken)) return;
         if (!snapshotInFlight.compareAndSet(false, true)) return;
