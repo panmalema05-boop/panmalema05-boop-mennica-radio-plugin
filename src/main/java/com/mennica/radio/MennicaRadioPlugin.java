@@ -1879,11 +1879,18 @@ public class MennicaRadioPlugin extends Plugin
             combinedDiscordPolling.reset();
             notificationSocket.invalidate();
         }
-        if (mask == 0) { notificationSocket.stop(); return; }
+        final boolean auxiliaryDemand = client.getGameState() == net.runelite.api.GameState.LOGGED_IN
+            && (config.partyFinderEnabled() || config.announcementBoardEnabled());
+        final String auxiliaryBase = MennicaNetwork.serverBase(config.serverUrl());
+        // Party Finder and coffer use the production Mennica API; never send their
+        // socket credentials to a configurable third-party host.
+        final boolean auxiliarySocket = auxiliaryDemand && "https://miednica.site".equals(auxiliaryBase);
+        if (auxiliarySocket) notificationSocket.tick(serviceHttp, auxiliaryBase, System.nanoTime());
+        if (mask == 0) { if (!auxiliarySocket) notificationSocket.stop(); return; }
         if (combinedEventsInFlight.get()) return;
         if (legacyEventTransport)
         {
-            notificationSocket.stop();
+            if (!auxiliarySocket) notificationSocket.stop();
             pollIfEnabled();
             pollListenerCountIfEnabled();
             pollDiscordAnnouncementsIfEnabled();
