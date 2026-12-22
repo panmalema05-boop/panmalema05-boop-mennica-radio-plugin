@@ -33,7 +33,7 @@ final class PluginNotificationSocket
         skipPending=socket.send(m.toString());
     }
     private void resetSkip(){skipPending=false;skipSentAt=0;skipConfirmedAt=0;skipKey=null;skipState=null;}
-    private boolean trackReady, trackPending;
+    private boolean trackReady, trackPending, trackSuspended, sessionSuspended;
     private long trackSentAt, trackConfirmedAt;
     private boolean trackEmpty;
     private JsonObject trackState;
@@ -107,7 +107,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; skipSuspended=false; leaseSuspended=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; skipSuspended=false; leaseSuspended=false;trackSuspended=false;sessionSuspended=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -124,8 +124,8 @@ final class PluginNotificationSocket
             // Reconnect only after a cooldown; replies have no request ID, so retrying on the same socket is unsafe.
             if(optionalRecoveryAt!=0&&now-optionalRecoveryAt>=0){fail(socket,false,now);return;}
             if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSkip();skipSuspended=true;scheduleOptionalRecovery(now);}
-            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();resetSkip();scheduleOptionalRecovery(now);}
-            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();resetSkip();scheduleOptionalRecovery(now);}
+            if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();trackSuspended=true;resetSkip();scheduleOptionalRecovery(now);}
+            if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();sessionSuspended=true;resetSkip();scheduleOptionalRecovery(now);}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
             return;
         }
@@ -207,8 +207,8 @@ final class PluginNotificationSocket
             // Ignore late replies to a timed-out optional request; never apply stale state.
             if("plugin-track-state".equals(type)||"private-session-status".equals(type)||"plugin-skip-state".equals(type))return;
             if(m.size()!=2)throw new IllegalArgumentException();
-            if("plugin-track-ready".equals(type)&&ready&&sessionAllowed&&protocolFallback==0)trackReady=true;
-            else if("private-session-ready".equals(type)&&ready&&sessionAllowed)sessionReady=true;
+            if("plugin-track-ready".equals(type)&&ready&&sessionAllowed&&protocolFallback==0)trackReady=!trackSuspended;
+            else if("private-session-ready".equals(type)&&ready&&sessionAllowed)sessionReady=!sessionSuspended;
             else if("private-session-invalidated".equals(type)&&ready&&sessionReady)sessionRevision++;
             else if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
             else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=!leaseSuspended;
@@ -221,7 +221,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;skipSuspended=false;leaseSuspended=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;skipSuspended=false;leaseSuspended=false;trackSuspended=false;sessionSuspended=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
