@@ -1232,6 +1232,19 @@ public class MennicaRadioPlugin extends Plugin
             && (nick.isEmpty() || (nick.equals(lastReportedNick) && token.equals(lastReportedToken)));
     }
 
+    private boolean realtimeTrackHealthy(long now)
+    {
+        if (!currentTrackNeeded() || !"https://miednica.site".equals(MennicaNetwork.serverBase(config.serverUrl()))) return false;
+        final JsonObject track = notificationSocket.takeTrackState();
+        if (track != null)
+        {
+            try { applyCurrentTrack(track); }
+            catch (RuntimeException e) { log.debug("Invalid realtime track state", e); return false; }
+        }
+        notificationSocket.requestTrack(now);
+        return notificationSocket.trackHealthy(now);
+    }
+
     private void pollRadioSnapshot()
     {
         if (snapshotInFlight.get()) return;
@@ -1256,6 +1269,7 @@ public class MennicaRadioPlugin extends Plugin
         final long now = System.nanoTime();
         final boolean privateHealthy = privateSessionHealthy(token, nick, now);
         if (!token.equals(pairingToken)) return;
+        final boolean realtimeTrack = realtimeTrackHealthy(now);
         final String video = currentVideoId;
         final long started = currentTrackStartedAt;
         final String key = video + ":" + started;
@@ -1270,14 +1284,14 @@ public class MennicaRadioPlugin extends Plugin
         if (!skipWanted) pollSkipStatusIfEnabled();
         final boolean fast = RadioPollingDemand.fastPairingStatus(pairedBrowserActive, trackWanted, !currentVideoId.isEmpty());
         final boolean statusDue = !privateHealthy && browserStatusCadence.isDue(now, token, nick, fast);
-        final boolean trackDue = trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
+        final boolean trackDue = !realtimeTrack && trackWanted && RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue);
         final boolean skipDue = skipWanted && !skipRequestInFlight.get() && skipStatusCadence.isDue(now, token, key);
         if (!statusDue && !trackDue && !skipDue) return;
         final int failures = snapshotFailures;
         if (failures > 0 && now - snapshotFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
         // A fast status, known-track and SKIP read share the same 5-second window.
         final boolean status = statusDue || (!privateHealthy && fast && (trackDue || skipDue));
-        final boolean track = trackDue || (trackWanted && !observedEmptyQueue && (statusDue || skipDue));
+        final boolean track = trackDue || (!realtimeTrack && trackWanted && !observedEmptyQueue && (statusDue || skipDue));
         final boolean skip = skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200 || !token.equals(pairingToken)) return;
@@ -2543,7 +2557,7 @@ public class MennicaRadioPlugin extends Plugin
             return;
         }
         final long now = System.nanoTime();
-        if (trackRequestInFlight.get() || !RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue))
+        if (trackRequestInFlight.get() || realtimeTrackHealthy(now) || !RadioTrackPolling.isDue(now, lastTrackRequestNanos, observedEmptyQueue))
         {
             return;
         }
