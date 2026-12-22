@@ -27,6 +27,7 @@ final class PluginNotificationSocket
         if(!sessionReady()||socket==null||sessionPending||token==null||!token.matches("[A-Za-z0-9_-]{40,60}"))return false;
         if(sessionSentAt!=0&&now-sessionSentAt<TimeUnit.SECONDS.toNanos(6))return false;
         JsonObject m=new JsonObject();m.addProperty("version",1);m.addProperty("type","private-session-auth");m.addProperty("token",token);
+        if(!token.equals(sessionToken)||sessionRequestRevision!=sessionRevision)sessionConfirmedAt=0;
         sessionStatus=null;sessionToken=token;sessionRequestRevision=sessionRevision;sessionSentAt=now;sessionPending=socket.send(m.toString());return sessionPending;
     }
     synchronized JsonObject takeSessionStatus(){JsonObject result=sessionStatus;sessionStatus=null;return result;}
