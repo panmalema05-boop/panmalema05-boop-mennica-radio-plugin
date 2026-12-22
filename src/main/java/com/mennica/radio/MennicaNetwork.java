@@ -23,7 +23,33 @@ final class MennicaNetwork
     /** Derive the restricted HTTP client once during module startup, not per request. */
     static OkHttpClient client(OkHttpClient injected)
     {
-        return injected.newBuilder().followRedirects(false).followSslRedirects(false).build();
+        return injected.newBuilder().followRedirects(false).followSslRedirects(false)
+            .addNetworkInterceptor(chain -> {
+                Request request = chain.request();
+                if ("miednica.site".equals(request.url().host()))
+                    recordRequest(request.url().encodedPath());
+                return chain.proceed(request);
+            }).build();
+    }
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MennicaNetwork.class);
+    private static final java.util.Map<String,Integer> COUNTS = new java.util.TreeMap<>();
+    private static long windowStart = System.nanoTime();
+
+    /** Local debug only: fixed endpoint names, no query strings, tokens or payloads. */
+    private static synchronized void recordRequest(String path)
+    {
+        if (!LOG.isDebugEnabled()) return;
+        long now = System.nanoTime();
+        if (now-windowStart >= java.util.concurrent.TimeUnit.MINUTES.toNanos(1))
+        {
+            if (!COUNTS.isEmpty()) LOG.debug("Mennica HTTPS previous window ({} seconds): {}", 
+                java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(now-windowStart), COUNTS);
+            COUNTS.clear();
+            windowStart=now;
+        }
+        String key = path.matches("/api/(radio/plugin/(pair/(start|status|revoke)|snapshot|status|skip|events-batch|events|listener-events|discord-events|skip-status|current-track)|party-finder)") ? path : "other";
+        COUNTS.merge(key,1,Integer::sum);
     }
 
     static Request.Builder request(Object owner)
