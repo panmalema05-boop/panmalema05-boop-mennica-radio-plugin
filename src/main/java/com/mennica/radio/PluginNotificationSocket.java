@@ -55,6 +55,8 @@ final class PluginNotificationSocket
     private String sessionToken;
     private long sessionRequestRevision;
     private long sessionConfirmedAt;
+    synchronized boolean sessionReplyPending(String token,long now){return sessionReady()&&sessionPending&&token.equals(sessionToken)&&sessionRequestRevision==sessionRevision&&now-sessionSentAt<TimeUnit.SECONDS.toNanos(2);}
+    synchronized boolean skipReplyPending(String key,long generation,long now){return ready&&trackReady&&sessionReady()&&skipPending&&key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision&&now-skipSentAt<TimeUnit.SECONDS.toNanos(2);}
     synchronized boolean sessionHealthy(String token,long now){return sessionReady()&&token.equals(sessionToken)&&sessionConfirmedAt!=0&&sessionRequestRevision==sessionRevision&&now-sessionConfirmedAt<TimeUnit.SECONDS.toNanos(60);}
     synchronized boolean sessionNeedsRefresh(String token,long now){return !sessionHealthy(token,now)||now-sessionConfirmedAt>=TimeUnit.SECONDS.toNanos(45);}
     synchronized JsonObject takeSessionStatus(String token){if(!token.equals(sessionToken)||sessionRequestRevision!=sessionRevision)return null;return takeSessionStatus();}
