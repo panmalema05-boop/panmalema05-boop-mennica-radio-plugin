@@ -5,7 +5,7 @@ import com.google.gson.JsonParser;
 import okhttp3.*;
 import java.util.concurrent.TimeUnit;
 
-/** Public read-only native event hints; no pairing token, presence or application data sent. */
+/** Shared native event socket; private session authentication is restricted to the official endpoint. */
 final class PluginNotificationSocket
 {
     private final NotificationPushCadence cadence = new NotificationPushCadence();
@@ -13,6 +13,8 @@ final class PluginNotificationSocket
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
     private boolean sessionReady;
+    private boolean sessionAllowed;
+    private String socketBase;
     private long sessionRevision;
     private long sessionSentAt;
     private boolean sessionPending;
@@ -32,7 +34,7 @@ final class PluginNotificationSocket
     }
     synchronized JsonObject takeSessionStatus(){JsonObject result=sessionStatus;sessionStatus=null;return result;}
     private void resetSession(){sessionReady=false;sessionRevision++;sessionPending=false;sessionSentAt=0;sessionStatus=null;sessionToken=null;sessionConfirmedAt=0;}
-    synchronized boolean sessionReady(){return ready&&sessionReady;}
+    synchronized boolean sessionReady(){return ready&&sessionReady&&sessionAllowed;}
     synchronized long sessionRevision(){return sessionRevision;}
     private boolean partyReady, leaseReady, leaseAuthenticated;
     private long leaseSentAt, leaseAckAt;
@@ -73,7 +75,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();sessionReady=false;sessionRevision++; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();sessionAllowed=false;socketBase=null; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -84,6 +86,7 @@ final class PluginNotificationSocket
 
     synchronized void tick(OkHttpClient http,String base,long now)
     {
+        if(socket!=null&&!base.equals(socketBase))reset();
         if(unsupported)return;
         if(socket!=null) {
             if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){fail(socket,false,now);return;}
@@ -92,10 +95,13 @@ final class PluginNotificationSocket
         }
         if(retryAt!=Long.MIN_VALUE && now<retryAt)return;
         openedAt=now;
+        socketBase=base;
+        sessionAllowed=protocolFallback==0&&"https://miednica.site".equals(base);
         try {
             Request request=MennicaNetwork.request(this).url(base+"/api/realtime/plugin-events"+(protocolFallback==0&&"https://miednica.site".equals(base)?"?coffer=1&party=1&lease=1&session=1":protocolFallback<=1?"?coffer=1&party=1&lease=1":protocolFallback==2?"?coffer=1&party=1":protocolFallback==3?"?coffer=1":"")).build();
             OkHttpClient nativeClient=http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
                 .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+                .followRedirects(false).followSslRedirects(false)
                 .pingInterval(0,TimeUnit.SECONDS).build();
             socket=nativeClient.newWebSocket(request,new WebSocketListener(){
                 @Override public void onMessage(WebSocket ws,String raw) { receive(ws,raw); }
@@ -152,7 +158,7 @@ final class PluginNotificationSocket
                 return;
             }
             if(m.size()!=2)throw new IllegalArgumentException();
-            if("private-session-ready".equals(type)&&ready)sessionReady=true;
+            if("private-session-ready".equals(type)&&ready&&sessionAllowed)sessionReady=true;
             else if("private-session-invalidated".equals(type)&&ready&&sessionReady)sessionRevision++;
             else if("plugin-coffer-ready".equals(type) && ready) cofferReady=true;
             else if("plugin-party-lease-ready".equals(type) && ready && partyReady)leaseReady=true;
@@ -165,7 +171,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();sessionReady=false;sessionRevision++;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();sessionAllowed=false;socketBase=null;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
