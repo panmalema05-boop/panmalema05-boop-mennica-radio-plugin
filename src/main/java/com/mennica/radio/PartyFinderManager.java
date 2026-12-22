@@ -531,6 +531,7 @@ public class PartyFinderManager
     private void leaveSession()
     {
         listCadence.reset();
+        observerFailures=0;observerRetryAt=0;
         observerSnapshot=null;seenPartyRevision=Long.MIN_VALUE;observerExpiry=Long.MAX_VALUE;leaderPushActive=false;leaderRevision=Long.MIN_VALUE;
         try
         {
@@ -567,7 +568,7 @@ public class PartyFinderManager
         {
             if ("list".equals(action))
             {
-                if (!ownsRecruitment && !inParty && !membershipUncertain && System.nanoTime() < observerRetryAt) return;
+                if (!ownsRecruitment && !inParty && !membershipUncertain && observerFailures>0 && System.nanoTime()-observerRetryAt<0) return;
                 int interval = PartyFinderPolling.intervalSeconds(
                     panelShowing, ownsRecruitment || inParty || membershipUncertain,
                     config.partyFinderNotifications(), config.partyFinderReminderSeconds());
