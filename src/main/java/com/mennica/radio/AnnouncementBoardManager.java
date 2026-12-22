@@ -46,6 +46,7 @@ public class AnnouncementBoardManager
     private volatile PluginNotificationSocket cofferSocket;
     void setCofferSocket(PluginNotificationSocket socket){cofferSocket=socket;}
     private boolean cofferPushActive;
+    private int cofferFailures;
     private long cofferUpdatedAt=-1;
     private void applyCoffer(PluginNotificationSocket.CofferSnapshot snapshot){
         if(snapshot!=null && snapshot.updatedAt>=cofferUpdatedAt){cofferUpdatedAt=snapshot.updatedAt;cofferValue=snapshot.value;}
@@ -94,6 +95,7 @@ public class AnnouncementBoardManager
         autoHandled = false;
         sessionEpoch++;
         cofferRefreshAt = 0;
+        cofferFailures = 0;
         cofferValue = null;
         cofferUpdatedAt = -1;
         retryAfter = 0;
@@ -285,7 +287,7 @@ public class AnnouncementBoardManager
             boolean pushed=socket!=null && socket.cofferReady();
             PluginNotificationSocket.CofferSnapshot snapshot=pushed?socket.cofferSnapshot():null;
             if(pushed)applyCoffer(snapshot);
-            if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferRefreshAt=pushed&&snapshot!=null?now+900000:0;}
+            if(cofferPushActive!=pushed){cofferPushActive=pushed;cofferFailures=0;cofferRefreshAt=pushed&&snapshot!=null?now+900000:0;}
             if(now>=cofferRefreshAt)refreshCoffer(now,pushed);
         }
     }
@@ -300,10 +302,16 @@ public class AnnouncementBoardManager
                     PluginNotificationSocket.CofferSnapshot value = fetchCoffer();
                     clientThread.invoke(() ->
                     {
-                        if (running && sessionEpoch == epoch)applyCoffer(value);
+                        if (running && sessionEpoch == epoch) { applyCoffer(value); cofferFailures=0; }
                     });
                 } catch (Exception e)
                 {
+                    clientThread.invoke(() -> {
+                        if (running && sessionEpoch == epoch && cofferPushActive == pushed && !pushed) {
+                            cofferFailures=Math.min(4,cofferFailures+1);
+                            cofferRefreshAt=Math.max(cofferRefreshAt,System.currentTimeMillis()+(15000L << cofferFailures));
+                        }
+                    });
                     LOG.debug("[Announcement board] Coffer refresh unavailable", e);
                 }
             });
