@@ -582,7 +582,7 @@ public class PartyFinderManager
                     interval=300;
                     action="peek";
                 }
-                boolean push=interval>0 && !ownsRecruitment && !inParty && !membershipUncertain && socket!=null && socket.partyReady();
+                boolean push=interval>0 && !ownsRecruitment && !membershipUncertain && socket!=null && socket.partyReady();
                 if(push){
                     refreshObserverLeases(socket);
                     long revision=socket.partyRevision();
