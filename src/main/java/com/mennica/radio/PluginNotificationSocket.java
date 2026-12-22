@@ -13,19 +13,19 @@ final class PluginNotificationSocket
     private boolean ready, unsupported, cofferReady;
     private int protocolFallback;
     private long optionalRecoveryAt;
-    private boolean skipPending;
+    private boolean skipPending, skipSuspended;
     private long skipSentAt, skipConfirmedAt, skipSessionRevision, skipGeneration;
     private String skipKey;
     private JsonObject skipState;
     synchronized boolean skipHealthy(String key,long generation,long now){
-        return ready&&trackReady&&sessionReady()&&key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision&&skipConfirmedAt!=0&&now-skipConfirmedAt<TimeUnit.SECONDS.toNanos(10);
+        return !skipSuspended&&ready&&trackReady&&sessionReady()&&key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision&&skipConfirmedAt!=0&&now-skipConfirmedAt<TimeUnit.SECONDS.toNanos(10);
     }
     synchronized JsonObject takeSkipState(String key,long generation){
         JsonObject result=skipState;skipState=null;
         return key.equals(skipKey)&&generation==skipGeneration&&sessionRevision==skipSessionRevision?result:null;
     }
     synchronized void requestSkip(String video,long started,long generation,long now){
-        if(!ready||!trackReady||!sessionReady()||sessionConfirmedAt==0||sessionRequestRevision!=sessionRevision||socket==null||skipPending||(skipSentAt!=0&&now-skipSentAt<TimeUnit.SECONDS.toNanos(5)))return;
+        if(skipSuspended||!ready||!trackReady||!sessionReady()||sessionConfirmedAt==0||sessionRequestRevision!=sessionRevision||socket==null||skipPending||(skipSentAt!=0&&now-skipSentAt<TimeUnit.SECONDS.toNanos(5)))return;
         String key=video+":"+started;
         if(!key.equals(skipKey)||generation!=skipGeneration||skipSessionRevision!=sessionRevision)skipConfirmedAt=0;
         skipKey=key;skipGeneration=generation;skipSessionRevision=sessionRevision;skipSentAt=now;skipState=null;
@@ -107,7 +107,7 @@ final class PluginNotificationSocket
         unsupported=false; protocolFallback=0; failures=0; retryAt=Long.MIN_VALUE;
     }
     synchronized void stop() {
-        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
+        WebSocket old=socket; socket=null; ready=false; cofferReady=false; partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null; optionalRecoveryAt=0; skipSuspended=false; partyRevision++; cofferValue=null; cofferUpdatedAt=0;
         if(old!=null) old.cancel();
         cadence.reset();
     }
@@ -123,7 +123,7 @@ final class PluginNotificationSocket
         if(socket!=null) {
             // Reconnect only after a cooldown; replies have no request ID, so retrying on the same socket is unsafe.
             if(optionalRecoveryAt!=0&&now-optionalRecoveryAt>=0){fail(socket,false,now);return;}
-            if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){skipPending=false;skipConfirmedAt=0;}
+            if(skipPending&&now-skipSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSkip();skipSuspended=true;scheduleOptionalRecovery(now);}
             if(trackPending&&now-trackSentAt>=TimeUnit.SECONDS.toNanos(10)){resetTrack();resetSkip();scheduleOptionalRecovery(now);}
             if(sessionPending&&now-sessionSentAt>=TimeUnit.SECONDS.toNanos(10)){resetSession();resetSkip();scheduleOptionalRecovery(now);}
             if(!ready && now-openedAt>=TimeUnit.SECONDS.toNanos(15)) fail(socket,false,now);
@@ -220,7 +220,7 @@ final class PluginNotificationSocket
     }
     private synchronized void fail(WebSocket ws,boolean permanent,long now) {
         if(ws!=socket)return;
-        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
+        socket=null;ready=false;cofferReady=false;partyReady=false;partyLeases.clear();resetLease();resetSession();resetTrack();resetSkip();sessionAllowed=false;socketBase=null;optionalRecoveryAt=0;skipSuspended=false;partyRevision++;cofferValue=null;cofferUpdatedAt=0;ws.cancel();
         if(permanent)unsupported=true;
         else scheduleRetry(now);
     }
