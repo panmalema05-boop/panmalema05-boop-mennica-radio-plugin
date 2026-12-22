@@ -370,7 +370,9 @@ public class AnnouncementBoardManager
             java.util.List<JsonObject> result = new ArrayList<>();
             try
             {
-                fetchedCoffer = fetchCoffer();
+                PluginNotificationSocket socket=cofferSocket;
+                fetchedCoffer = !manual && socket!=null && socket.cofferReady()?socket.cofferSnapshot():null;
+                if(fetchedCoffer==null) fetchedCoffer = fetchCoffer();
                 cofferOk = true;
             } catch (Exception e)
             {
