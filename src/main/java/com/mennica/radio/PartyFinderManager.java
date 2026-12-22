@@ -183,6 +183,8 @@ public class PartyFinderManager
     }
     private ScheduledExecutorService executor;
     private ScheduledFuture<?> pollTask;
+    private long observerRetryAt;
+    private int observerFailures;
     private volatile PluginNotificationSocket partySocket;
     private long seenPartyRevision=Long.MIN_VALUE;
     private boolean leaderPushActive;
@@ -565,6 +567,7 @@ public class PartyFinderManager
         {
             if ("list".equals(action))
             {
+                if (!ownsRecruitment && !inParty && !membershipUncertain && System.nanoTime() < observerRetryAt) return;
                 int interval = PartyFinderPolling.intervalSeconds(
                     panelShowing, ownsRecruitment || inParty || membershipUncertain,
                     config.partyFinderNotifications(), config.partyFinderReminderSeconds());
@@ -612,11 +615,13 @@ public class PartyFinderManager
             if ("peek".equals(action) && !result.ok()) {seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;result=call("list",id,activity,capacity,name,token,selectedWorld);}
             if (!result.ok())
             {
+                if ("list".equals(action) || "peek".equals(action)) deferObserverRetry();
                 showStatus(result.code == 409?"Druzyna pelna lub nalezysz juz do druzyny":"Blad API: "+result.code);
                 return;
             }
             JsonArray parties = result.parties();
-            if (parties == null)return;
+            if (parties == null){if ("list".equals(action) || "peek".equals(action)) deferObserverRetry();return;}
+            observerFailures=0;observerRetryAt=0;
             boolean member = hasParty(parties);
             if (member) mayHaveMembership = true;
             else if (parties.size() < 100) mayHaveMembership = false;
@@ -636,8 +641,15 @@ public class PartyFinderManager
         } catch (Exception e)
         {
             if("peek".equals(action)){seenPartyRevision=Long.MIN_VALUE;observerSnapshot=null;observerExpiry=Long.MAX_VALUE;}
+            if ("list".equals(action) || "peek".equals(action)) deferObserverRetry();
             showStatus("Brak polaczenia z Party Finder");
         }
+    }
+    private void deferObserverRetry()
+    {
+        if (ownsRecruitment || inParty || membershipUncertain) return;
+        observerFailures=Math.min(4,observerFailures+1);
+        observerRetryAt=System.nanoTime()+TimeUnit.SECONDS.toNanos(5L << (observerFailures-1));
     }
     private void refreshObserverLeases(PluginNotificationSocket socket)
     {
