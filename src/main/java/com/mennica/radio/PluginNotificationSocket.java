@@ -17,14 +17,20 @@ final class PluginNotificationSocket
     private long sessionSentAt;
     private boolean sessionPending;
     private JsonObject sessionStatus;
+    private String sessionToken;
+    private long sessionRequestRevision;
+    private long sessionConfirmedAt;
+    synchronized boolean sessionHealthy(String token,long now){return sessionReady()&&token.equals(sessionToken)&&sessionConfirmedAt!=0&&sessionRequestRevision==sessionRevision&&now-sessionConfirmedAt<TimeUnit.SECONDS.toNanos(60);}
+    synchronized boolean sessionNeedsRefresh(String token,long now){return !sessionHealthy(token,now)||now-sessionConfirmedAt>=TimeUnit.SECONDS.toNanos(45);}
+    synchronized JsonObject takeSessionStatus(String token){if(!token.equals(sessionToken)||sessionRequestRevision!=sessionRevision)return null;return takeSessionStatus();}
     synchronized boolean requestSession(String token,long now){
         if(!sessionReady()||socket==null||sessionPending||token==null||!token.matches("[A-Za-z0-9_-]{40,60}"))return false;
         if(sessionSentAt!=0&&now-sessionSentAt<TimeUnit.SECONDS.toNanos(6))return false;
         JsonObject m=new JsonObject();m.addProperty("version",1);m.addProperty("type","private-session-auth");m.addProperty("token",token);
-        sessionStatus=null;sessionSentAt=now;sessionPending=socket.send(m.toString());return sessionPending;
+        sessionStatus=null;sessionToken=token;sessionRequestRevision=sessionRevision;sessionSentAt=now;sessionPending=socket.send(m.toString());return sessionPending;
     }
     synchronized JsonObject takeSessionStatus(){JsonObject result=sessionStatus;sessionStatus=null;return result;}
-    private void resetSession(){sessionReady=false;sessionRevision++;sessionPending=false;sessionSentAt=0;sessionStatus=null;}
+    private void resetSession(){sessionReady=false;sessionRevision++;sessionPending=false;sessionSentAt=0;sessionStatus=null;sessionToken=null;sessionConfirmedAt=0;}
     synchronized boolean sessionReady(){return ready&&sessionReady;}
     synchronized long sessionRevision(){return sessionRevision;}
     private boolean partyReady, leaseReady, leaseAuthenticated;
@@ -141,7 +147,7 @@ final class PluginNotificationSocket
             }
             if("private-session-status".equals(type)&&sessionReady()&&sessionPending){
                 sessionPending=false;
-                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("paired")&&m.has("active"))sessionStatus=m;
+                if(m.has("success")&&m.get("success").getAsBoolean()&&m.has("paired")&&m.has("active")&&sessionRequestRevision==sessionRevision){sessionStatus=m;sessionConfirmedAt=sessionSentAt;}else sessionConfirmedAt=0;
                 return;
             }
             if(m.size()!=2)throw new IllegalArgumentException();
