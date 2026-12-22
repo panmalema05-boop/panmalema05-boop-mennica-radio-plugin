@@ -4,10 +4,10 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 public class NotificationPushCadenceTest {
     private static long sec(long n){return TimeUnit.SECONDS.toNanos(n);}
-    @Test public void initialThenOnePerMinuteWhenQuiet(){
+    @Test public void initialThenOnePerTwoMinutesWhenQuiet(){
         NotificationPushCadence c=new NotificationPushCadence();
         assertTrue(c.isDue(0,false));c.attempted(0);
-        assertFalse(c.isDue(sec(59),false));assertTrue(c.isDue(sec(60),false));
+        assertFalse(c.isDue(sec(119),false));assertTrue(c.isDue(sec(120),false));
     }
     @Test public void invalidationsDuringRequestCoalesceWithoutLoss(){
         NotificationPushCadence c=new NotificationPushCadence();c.attempted(0);
