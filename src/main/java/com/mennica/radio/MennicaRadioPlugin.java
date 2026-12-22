@@ -1133,6 +1133,7 @@ public class MennicaRadioPlugin extends Plugin
     /** Wait for confirmation of the exact pending request; persist only the matching token. */
     private String lastPendingPairToken;
     private long lastPendingPairAttemptNanos;
+    private volatile int pairStatusFailures;
 
     private void pollPairingStatus()
     {
@@ -1154,7 +1155,9 @@ public class MennicaRadioPlugin extends Plugin
         }
         final long now = System.nanoTime();
         final long age = System.currentTimeMillis() - pendingPairStartedAt;
-        final long interval = TimeUnit.SECONDS.toNanos(age < 20000L ? 2 : age < 60000L ? 5 : 10);
+        if (!expectedToken.equals(lastPendingPairToken)) pairStatusFailures = 0;
+        final int failures = pairStatusFailures;
+        final long interval = TimeUnit.SECONDS.toNanos(Math.max(age < 20000L ? 2 : age < 60000L ? 5 : 10, failures == 0 ? 0 : 5L << Math.min(3, failures - 1)));
         if (expectedToken.equals(lastPendingPairToken) && now - lastPendingPairAttemptNanos < interval) return;
         HttpUrl url = HttpUrl.parse(base + "/api/radio/plugin/pair/status");
         if (url == null || !pairStatusInFlight.compareAndSet(false, true))
@@ -1170,6 +1173,7 @@ public class MennicaRadioPlugin extends Plugin
             @Override
             public void onFailure(Call call, IOException exception)
             {
+                if (expectedToken.equals(pendingPairToken)) pairStatusFailures = Math.min(4, pairStatusFailures + 1);
                 pairStatusInFlight.set(false);
                 log.debug("RuneLite pairing status request failed", exception);
             }
@@ -1187,9 +1191,11 @@ public class MennicaRadioPlugin extends Plugin
                     }
                     if (!closeable.isSuccessful() || closeable.body() == null)
                     {
+                        pairStatusFailures = Math.min(4, pairStatusFailures + 1);
                         return;
                     }
                     JsonObject payload = gson.fromJson(closeable.body().charStream(), JsonObject.class);
+                    pairStatusFailures = 0;
                     if (payload != null && payload.has("confirmed") && payload.get("confirmed").getAsBoolean())
                     {
                         synchronized (MennicaRadioPlugin.this)
@@ -1206,6 +1212,7 @@ public class MennicaRadioPlugin extends Plugin
                 }
                 catch (RuntimeException exception)
                 {
+                    if (expectedToken.equals(pendingPairToken)) pairStatusFailures = Math.min(4, pairStatusFailures + 1);
                     log.debug("Invalid RuneLite pairing response", exception);
                 }
                 finally
