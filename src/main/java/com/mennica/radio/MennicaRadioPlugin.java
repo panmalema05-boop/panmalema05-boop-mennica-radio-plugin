@@ -1316,9 +1316,9 @@ public class MennicaRadioPlugin extends Plugin
         if (!statusDue && !trackDue && !skipDue) return;
         final int failures = snapshotFailures;
         if (failures > 0 && now - snapshotFailureAt < TimeUnit.SECONDS.toNanos(15L << (failures - 1))) return;
-        // A fast status, known-track and SKIP read share the same 5-second window.
-        final boolean status = statusDue || (!privateHealthy && !sessionReplyPending && fast && (trackDue || skipDue));
-        final boolean track = trackDue || (!realtimeTrack && !trackReplyPending && trackWanted && !observedEmptyQueue && (statusDue || skipDue));
+        // Coalesce eligible status and track reads, including idle 15-second cadence.
+        final boolean status = statusDue || (!privateHealthy && !sessionReplyPending && (trackDue || skipDue));
+        final boolean track = trackDue || (!realtimeTrack && !trackReplyPending && trackWanted && (statusDue || skipDue));
         final boolean skip = !realtimeSkip && !skipReplyPending && skipWanted && !skipRequestInFlight.get() && (skipDue || (fast && (statusDue || trackDue)));
         String base = MennicaNetwork.serverBase(config.serverUrl());
         if (!base.startsWith("https://") || base.length() > 200 || !token.equals(pairingToken)) return;
