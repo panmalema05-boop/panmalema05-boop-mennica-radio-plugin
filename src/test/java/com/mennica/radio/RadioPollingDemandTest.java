@@ -53,4 +53,31 @@ public class RadioPollingDemandTest
         }
         assertEquals(4, n);
     }
+    @Test public void idleSnapshotCoalescesOffsetCadences()
+    {
+        RadioPairingStatusCadence status = new RadioPairingStatusCadence();
+        status.attempted(0, "token", "Nick", false);
+        long trackLast = java.util.concurrent.TimeUnit.SECONDS.toNanos(7);
+        int requests = 0;
+        for (int i = 8; i < 68; i++) {
+            long now = java.util.concurrent.TimeUnit.SECONDS.toNanos(i);
+            boolean sd = status.isDue(now, "token", "Nick", false);
+            boolean td = RadioTrackPolling.isDue(now, trackLast, true);
+            if (!sd && !td) continue;
+            requests++;
+            if (sd || RadioPollingDemand.coalesceStatus(false, true, td, false))
+                status.attempted(now, "token", "Nick", false);
+            if (td || RadioPollingDemand.coalesceTrack(false, true, sd, false))
+                trackLast = now;
+        }
+        assertEquals(4, requests);
+    }
+
+    @Test public void fastTrackDoesNotAccelerateSlowStatus()
+    {
+        assertFalse(RadioPollingDemand.coalesceStatus(false, false, true, false));
+        assertFalse(RadioPollingDemand.coalesceTrack(true, true, true, false));
+        assertTrue(RadioPollingDemand.coalesceStatus(true, false, true, false));
+        assertTrue(RadioPollingDemand.coalesceTrack(false, true, true, false));
+    }
 }
