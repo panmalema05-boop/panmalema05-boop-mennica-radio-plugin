@@ -22,6 +22,16 @@ final class RadioPollingDemand
             || (activePaired && (skipControl || skipCount));
     }
 
+    static boolean coalesceStatus(boolean fast, boolean emptyQueue, boolean trackDue, boolean skipDue)
+    {
+        return (fast || emptyQueue) && (trackDue || skipDue);
+    }
+
+    static boolean coalesceTrack(boolean fast, boolean emptyQueue, boolean statusDue, boolean skipDue)
+    {
+        return (!emptyQueue || !fast) && (statusDue || skipDue);
+    }
+
     static boolean fastPairingStatus(boolean activePaired, boolean trackNeeded, boolean knownTrack)
     {
         return activePaired && trackNeeded && knownTrack;
