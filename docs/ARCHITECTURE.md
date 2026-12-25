@@ -30,7 +30,7 @@ flowchart TD
     Config -.-> Filter
 ```
 
-## 2. Source map — every production class
+## 2. Source map — main review entry points
 
 | Class | Responsibility | Main methods / integration points |
 | --- | --- | --- |
@@ -47,11 +47,16 @@ flowchart TD
 | AnnouncementBoardManager | Calendar/coffer, login policy and parchment overlay | start/stop, updateSession, poll, fetchCoffer, load, onMenuOpened, onClientTick, paintBoard, scrollbar and hit regions |
 | QuestJournalSkin | Decode existing journal graphics and font data | Definition.read, load, drawGraphic; BitmapFont.load/width/draw |
 | QuestParchmentRenderer | Local software render of cached parchment model | render, averageTexture, shade, hsl, triangle and color conversion helpers |
+| ClanRosterSync | Manual paired roster upload | requestSync, tick, checkedSnapshot |
+| BossWeekManager | Own KC reporting | onChatMessage, drain, submitDirect, submitLegacy |
+| PluginNotificationSocket | Shared realtime notification transport | capability negotiation, session / track / skip / party / coffer state, recovery |
+| RadioEventPolling / RadioTrackPolling / RadioPairingStatusCadence / RadioSkipStatusCadence / RadioPollingDemand | Independent cadence and snapshot coalescing | demand and attempt tracking |
+| PartyFinderPolling | Conditional recruitment refresh | intervalSeconds, isDue |
 | MennicaRadioLauncher | Standalone development entry point | main; loads the plugin in a development RuneLite instance |
 
 ## 3. Lifecycle and threads
 
-`MennicaRadioPlugin.startUp` initializes its restricted HTTP client, restores settings, installs the track overlay, starts the four feature managers, registers radio mouse input and schedules polling. Shutdown marks the module inactive, cancels scheduled work, stops managers, cancels tagged calls and removes the overlay and mouse listener. Each manager owns its local state and cleanup.
+`MennicaRadioPlugin.startUp` initializes its restricted HTTP client, restores settings, installs the track overlay, starts the feature managers, registers radio mouse input and schedules polling. Shutdown marks the module inactive, cancels scheduled work, stops managers, cancels tagged calls and removes the overlay and mouse listener. Each manager owns its local state and cleanup.
 
 | Execution context | Work |
 | --- | --- |
@@ -63,11 +68,11 @@ flowchart TD
 | Swing EDT | Build/render recruitment sidebar and Swing components |
 | Overlay rendering/input | Paint local overlays, maintain hit regions and process explicit plugin UI actions |
 
-The shared network helper derives a redirect-disabled client from RuneLite's injected client **once per network module startup**. It inherits the underlying dispatcher, connection pool and TLS configuration. It does not globally close the dispatcher or connection pool, since other RuneLite code may use them. Owner tags allow selective cancellation. No polling interval was changed in the maintenance pass.
+The shared network helper derives a redirect-disabled client from RuneLite's injected client **once per network module startup**. It inherits the underlying dispatcher, connection pool and TLS configuration. It does not globally close the dispatcher or connection pool, since other RuneLite code may use them. Owner tags allow selective cancellation. The R82 baseline includes demand-based polling and shared realtime transport; see NETWORK.md for actual cadences.
 
 ## 4. Radio and pairing
 
-The browser is the source of playback state. Radio polls feed the title, position, duration, current track identifier, playback start, listener count and skip votes into the local overlay. The overlay interpolates the progress using the most recently received state. Track announcements are local; a stored message node permits updating the displayed vote count.
+The browser is the source of playback state. The shared realtime transport and HTTP fallback feed the title, position, duration, current track identifier, playback start, listener count and skip votes into the local overlay. The overlay interpolates the progress using the most recently received state. Track announcements are local; a stored message node permits updating the displayed vote count.
 
 Connection state:
 1. User checks Connect to Mennica website while logged in. A cryptographically random code and token are generated, and the token hash plus character name and code are submitted.
@@ -91,7 +96,7 @@ CLAN_MESSAGE -> opt-in + paired checkbox + configured clan check
              -> explicit Share click -> ImageCapture -> matching ScreenshotTaken -> upload
 ```
 
-The classifier recognizes additional system categories, but the reporting manager accepts only DROP, RAID_DROP, PET_DROP and COLLECTION_LOG. The raw transmitted message is the selected sanitized achievement message; ordinary chat is not uploaded as a feed. The local name check controls screenshot eligibility, **not** which clan member's achievement is reported. The diagnostic generator is kept in party-finder and is excluded from this candidate.
+The classifier recognizes additional system categories, but the reporting manager accepts only DROP, RAID_DROP, PET_DROP and COLLECTION_LOG. The raw transmitted message is the selected sanitized achievement message; ordinary chat is not uploaded as a feed. The local name check controls screenshot eligibility, **not** which clan member's achievement is reported. The synthetic generator and its overlay are excluded from this candidate. Only real event-handling paths remain.
 
 ## 6. Party Finder
 
@@ -119,6 +124,8 @@ QuestJournalSkin reads journal definitions from the installed game cache, suppor
 - Review the upstream requirements and existing Hub warning before a release. See ../PLUGIN_HUB_REVIEW.md and ../PRIVACY.md.
 - Existing build workflow uses Java 11 and Gradle 8.7. It creates mennica-radio.jar. The development launcher is not the Hub entry point.
 
+## 10. Clan roster and Boss Week
 
-## Paired clan roster synchronization
-Pairing enables one complete Polska clan roster snapshot after pairing and once per game login (names and rank titles only). No separate toggle, presence data, periodic server polling or retries. The website accepts writes from every active pairing token; unpairing revokes access. Existing paired users should re-pair to acknowledge the expanded disclosure before release. See docs/CLAN-ROSTER-SYNC.md.
+The paired user explicitly clicks **SYNC** in Clan > Settings. The primary Polska ClanSettings roster (including offline members) is read locally; only character names and rank titles are posted with the pairing token as a Bearer credential. The client requires a logged-in member, validates a single owner and unique names, caps the input at 500 members and waits for two identical snapshots, with at most 50 eligible game ticks. No presence, ordinary chat, periodic roster upload, or automatic retry. Another explicit SYNC can be requested after completion. Logout/token change/unpairing reset or cancel work. Any active pairing is permitted to submit a roster by the existing service design; backend authorization, visibility and consent for other members remain review items.
+
+When radio notifications and website pairing are enabled, Boss Week reads supported local GAMEMESSAGE/SPAM kill-count messages for the logged-in character. It sends the pairing token, own character name, boss, cumulative KC and event time to the clan contest service. No combat automation, other players' KC or periodic KC polling. A bounded queue (32) and in-flight guard serialize submissions; the direct endpoint falls back to the existing session + KC endpoints on 404/405/501, with a ten-minute compatibility window. The website determines contest eligibility and credit; this is not proof of game authenticity.
