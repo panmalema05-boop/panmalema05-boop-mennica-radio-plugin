@@ -26,7 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Paired, once-per-login snapshot of the primary Polska clan's COMPLETE roster.
+ * Explicit SYNC action for the paired primary Polska clan's complete roster.
  * Read only ClanSettings (includes offline members), never ClanChannel presence.
  * Client-thread state only; HTTP runs asynchronously and uses its own owner tag.
  */
@@ -147,7 +147,7 @@ final class ClanRosterSync
             return;
         }
         // Two consecutive identical complete snapshots, one network attempt.
-        // A failed or rejected request is not retried until the next login.
+        // No automatic retry: another explicit SYNC action can start a new attempt.
         finished = true;
         previous = null;
         Request request = MennicaNetwork.request(this)
