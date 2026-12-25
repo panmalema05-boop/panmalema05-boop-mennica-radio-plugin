@@ -19,3 +19,6 @@ This update replaces the previously submitted source with the optimized R82 cand
 - No changes to the game, live backend or main branch. The candidate is not yet a Plugin Hub approval; clan-wide data and backend policies remain subject to reviewer feedback.
 
 See PLUGIN_HUB_REVIEW.md, PRIVACY.md and docs/NETWORK.md for the full review notes. The original build #86 remains available as a rollback/reference point.
+
+## Announcement board fix
+- Delay automatic board opening until the native OSRS welcome screen is dismissed; guard rendering, input and asynchronous load completion. Clear stale hit regions and drag/scroll state on close or loss of world readiness. No backend or polling cadence changes.
