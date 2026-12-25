@@ -23,7 +23,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Sends only the local player's cumulative KC from official game messages.
- * Reporting is opt-in and gated by an active paired session.
+ * Reporting is disclosed by the pairing checkbox and requires radio enabled plus a stored pairing token.
  */
 final class BossWeekManager
 {
@@ -77,16 +77,6 @@ final class BossWeekManager
     private OkHttpClient serviceHttp;
     private boolean running;
     private volatile String diagnostic = "Oczekiwanie na komunikat z gry.";
-
-    String getDiagnostic()
-    {
-        return diagnostic;
-    }
-
-    void expectDiagnosticMessage()
-    {
-        diagnostic = "Wygenerowano test. Oczekiwanie na zdarzenie czatu.";
-    }
 
     private String rejection(int code, String body)
     {
@@ -303,7 +293,7 @@ final class BossWeekManager
                     {
                         String detail = closeable.body() == null ? "" : closeable.body().string();
                         diagnostic = "Sesja • " + rejection(closeable.code(), detail);
-                        log.debug("Boss week session rejected with HTTP {}: {}", closeable.code(), detail);
+                        log.debug("Boss week session rejected with HTTP {}", closeable.code());
                         finish(kill);
                         return;
                     }
