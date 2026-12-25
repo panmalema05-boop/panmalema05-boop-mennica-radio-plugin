@@ -44,7 +44,7 @@ flowchart TD
 | PartyFinderManager | Recruitment, sidebar and local interactive chat lines | start/stop, buildSidebar, submit, call, request, publish, announce, onScriptPostFired, removeNotifications, clearNotifications, hide, render |
 | PartyPanelLayout | Width-first Swing layout | Stack.heightFor/doLayout; Row.heightFor; height |
 | ClanChatFilterManager | Local visibility filter and roster/chat context menus | start/stop, toggle, save/restore/clear, onConfigChanged, onGameStateChanged, onMenuOpened, onScriptCallbackEvent |
-| AnnouncementBoardManager | Calendar/coffer, login policy and parchment overlay | start/stop, updateSession, poll, fetchCoffer, load, onMenuOpened, onClientTick, paintBoard, scrollbar and hit regions |
+| AnnouncementBoardManager | Calendar/coffer, login policy and parchment overlay | start/stop, updateSession, poll, fetchCoffer, load, onMenuOpened, onClientTick, paintBoard, isWorldReady, acceptsInput, clearInput, scrollbar and hit regions |
 | QuestJournalSkin | Decode existing journal graphics and font data | Definition.read, load, drawGraphic; BitmapFont.load/width/draw |
 | QuestParchmentRenderer | Local software render of cached parchment model | render, averageTexture, shade, hsl, triangle and color conversion helpers |
 | ClanRosterSync | Manual paired roster upload | requestSync, tick, checkedSnapshot |
@@ -111,6 +111,8 @@ Selected names are normalized and stored in a local allow-list. PPM actions add/
 ## 8. Announcement board
 
 The board fetches public Discord calendar and coffer data independently; the coffer can refresh while the board is open. Session epochs prevent a late response from opening a board for a previous login. The login policy supports every login, once daily, and display when there are no events. Right-click Clan Settings > Events > Tablica ogloszen klanu opens the overlay without consuming the native Events action.
+
+The automatic opening boundary is the actual game world, not LOGGED_IN alone. The client thread checks the native WelcomeScreen.UNIVERSE widget and local-player state; automatic polling, manual opening, asynchronous completion and rendering are gated. Input reads the volatile readiness published by client ticks. Input and hit geometry are cleared under the hits monitor on close or loss of readiness; frame/header hit regions are assigned only after the background draws successfully. The login epoch and once-daily policy remain separate from world-hop handling. No cadence or endpoint changes.
 
 QuestJournalSkin reads journal definitions from the installed game cache, supports sprite/model backgrounds, and caches fonts and artwork. QuestParchmentRenderer projects the cached model into an image with its own depth buffer, without changing quest widgets or global rasterizer state. Overlay drawing handles page navigation, scrolling, dragging, hit regions and validated Discord links.
 
