@@ -22,3 +22,8 @@ See PLUGIN_HUB_REVIEW.md, PRIVACY.md and docs/NETWORK.md for the full review not
 
 ## Announcement board fix
 - Delay automatic board opening until the native OSRS welcome screen is dismissed; guard rendering, input and asynchronous load completion. Clear stale hit regions and drag/scroll state on close or loss of world readiness. No backend or polling cadence changes.
+
+## Verification
+- Java 11 / Gradle 8.7 compilation, existing automated tests, JAR verification and artifact upload passed in [GitHub Actions](https://github.com/panmalema05-boop/panmalema05-boop-mennica-radio-plugin/actions/runs/51808530743).
+- The maintainer reported that the welcome-screen fix appeared to work in RuneLite (25 December 2026). Full in-game regression verification is not claimed.
+- Tested source: f5bd0842a72c1da396d9a5bca2f8d9d196c82fa6. The isolated CI trigger commit 735a139aa7ece2eb6896eb0aa4d9e227a353206b changes only a Markdown build-request note relative to that source.
