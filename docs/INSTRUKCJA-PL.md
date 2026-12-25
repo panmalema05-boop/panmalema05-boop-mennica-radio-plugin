@@ -33,6 +33,6 @@ Włącz tablicę w ustawieniach. Otwórz Clan → Settings → Events → PPM �
 
 Funkcje sieciowe łączą się z miednica.site, serwerem niezależnym od RuneLite. Szczegóły danych: ../PRIVACY.md. Odznaczenie funkcji zatrzymuje jej dalsze użycie zgodnie z jej logiką, lecz nie usuwa wcześniej opublikowanych dropów i obrazów. Nie publikuj tokenów parowania ani danych logowania w zgłoszeniach. Dokumentacja deweloperska: ARCHITECTURE.md, CONFIGURATION.md i NETWORK.md.
 
+## Synchronizacja klanu i Boss tygodnia
 
-## Paired clan roster synchronization
-Pairing enables one complete Polska clan roster snapshot after pairing and once per game login (names and rank titles only). No separate toggle, presence data, periodic server polling or retries. The website accepts writes from every active pairing token; unpairing revokes access. Existing paired users should re-pair to acknowledge the expanded disclosure before release. See docs/CLAN-ROSTER-SYNC.md.
+Po sparowaniu w menu Clan > Settings kliknij SYNC, aby przesłać listę członków klanu Polska (nick i ranga, również osób offline). Nie odbywa się to automatycznie. Boss tygodnia wysyła Twój KC rozpoznany z komunikatu gry, gdy włączone są powiadomienia radiowe i parowanie; strona decyduje o zaliczeniu. Generator testowych osiągnięć nie jest dostępny w wersji do Plugin Hub.
