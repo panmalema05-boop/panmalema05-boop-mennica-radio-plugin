@@ -27,7 +27,7 @@ PPM na nicku w obsługiwanym CC lub na liście klanowiczów → Filtruj. Kolejne
 
 ## Tablica ogłoszeń
 
-Włącz tablicę w ustawieniach. Otwórz Clan → Settings → Events → PPM → Tablica ogloszen klanu. Zwykłe kliknięcie Events nadal wykonuje oryginalną akcję gry. Tablica może otwierać się automatycznie po zalogowaniu; opcja raz dziennie ogranicza to zachowanie. Można przewijać, przesuwać i przełączać wydarzenia, otwierać zweryfikowane odnośniki Discorda, sprawdzać skarbiec oraz zamknąć okno.
+Włącz tablicę w ustawieniach. Otwórz Clan → Settings → Events → PPM → Tablica ogloszen klanu. Zwykłe kliknięcie Events nadal wykonuje oryginalną akcję gry. Tablica może otwierać się automatycznie dopiero po wejściu do świata gry i zamknięciu ekranu CLICK HERE TO PLAY. Nie powinna przechwytywać kliknięć na ekranie powitalnym; opcja raz dziennie nadal ogranicza automatyczne otwieranie. Można przewijać, przesuwać i przełączać wydarzenia, otwierać zweryfikowane odnośniki Discorda, sprawdzać skarbiec oraz zamknąć okno.
 
 ## Prywatność i pomoc
 
