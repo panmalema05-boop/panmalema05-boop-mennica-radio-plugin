@@ -159,12 +159,6 @@ public interface MennicaRadioConfig extends Config
         return false;
     }
 
-    @ConfigItem(keyName = "rareDropDiagnosticsEnabled", name = "Pokazuj diagnostyke dropow", description = "Developer diagnostic panel: injects simulated local Clan Chat system events through the real achievement pipeline. If reporting is enabled, test achievements may appear on the website and Discord.", section = dropShareSettings, position = 4)
-    default boolean rareDropDiagnosticsEnabled()
-    {
-        return true;
-    }
-
     @ConfigItem(keyName = "achievementClanName", name = "Nazwa klanu", description = "Enter the exact in-game clan name whose system achievements you want to report. Empty means no reporting.", section = dropShareSettings, position = 3)
     default String achievementClanName()
     {
@@ -201,7 +195,7 @@ public interface MennicaRadioConfig extends Config
         keyName = "connectToWebsite",
         name = "Polacz ze strona Mennicy",
         description = "Zaznacz, aby polaczyc RuneLite ze strona Mennicy bez wlaczania radia. Odznacz, aby rozlaczyc i odblokowac nick na stronie.",
-        warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers. It sends your character name, a pairing code and token hash to link your browser. Your game name will be used to sign radio requests. While connected, supported boss kills automatically send your game name, boss, kill count and event time to Mennica for the Boss Week contest. Every active pairing also sends the complete Polska clan roster (names and rank titles only) after pairing and once per login; the website may publish these.",
+        warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers. It sends your character name, a pairing code and token hash to link your browser. Your game name will be used to sign radio requests. While connected, supported boss kills automatically send your game name, boss, kill count and event time to Mennica for the Boss Week contest. The manual SYNC button in Clan Settings sends the complete Polska clan roster (names and rank titles, including offline members); the website may publish these.",
         section = radioSettings,
         position = 13
         )
